@@ -116,6 +116,21 @@ The rolls are those of the game: magic reflection and counter attack (`BattleMan
 
 After an action hits a target, the mod compares the forecast with the result, and shows a wrong forecast (`forecast was ..., result ...`). With the environment variable `BATTLE_LOG` set to a file path, each hit target is written to that file with the forecast and the result, and so is the forecast while commands are chosen. Install it like the RNG tracer: zip `mod.json` and `battle_forecast.js` into `www/mods/battleforecast.zip`. It does not change the random numbers or the game, so movies sync with and without it.
 
+## Change tracker mod
+
+[`mods/changetracker`](mods/changetracker) is a OneLoader mod that shows at the bottom left of the screen which switches, variables and self switches changed, with the old and new value and the source of the change:
+
+```
+now    V 1073 Watering_Decay   24 > 25    ev 21,3,150 > CE 31,31 > CE 422,21 Control Variables
+-54f   S 1140 [BREAKTIME CHAT] off > on x3  ev 16,2,4 Control Switches
+-54f   self 164,11,A           off > on   ev 11,2,2 Control Self Switch
+-57f   V 10 Teleport X         10 > 35    ev 2,3,266 Script
+```
+
+The changes of the current frame are marked `now`, followed by the latest earlier ones with how many frames ago they happened. A switch or variable that changed several times is shown once, with its latest change and the number of changes (`x3`). Sources are named as in the RNG tracer, followed by the event command (`Control Switches`, `Control Variables`, `Control Self Switch`, `Script`) or the function that changed the value. The values are also compared at the end of every frame, so changes that a plugin writes directly into the game's arrays are found too, with the source `?`.
+
+Install it like the RNG tracer: zip `mod.json` and `change_tracker.js` into `www/mods/changetracker.zip`. It only reads the game, so movies sync with and without it. With the environment variable `CHANGE_LOG` set to a file path, every change is written to that file. `CHANGE_IGNORE` hides switches and variables that change too often, e.g. `CHANGE_IGNORE=V12,S500` (they are still logged).
+
 ## Technical details
 
 The frame signal is a call to `fs.readlinkSync('/libtas/page_frame')`, which libTAS intercepts in its `readlink()` hook and answers with the inputs of the frame. At the end of each frame, the script calls `fs.accessSync()` on `/libtas/page_frame_end` or `/libtas/page_frame_end_nodraw`. This is documented in `src/library/PageFrame.h` of the libTAS fork, and the injection in `src/library/PageScript.h`.

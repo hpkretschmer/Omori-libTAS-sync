@@ -1,0 +1,16 @@
+{
+    "id": "changetracker",
+    "name": "Change Tracker",
+    "description": "Shows which switches, variables and self switches changed, with the old and new value and the event line or function that changed them.",
+    "version": "1.0.0",
+    "files": {
+        "plugins": [
+            "change_tracker.js"
+        ],
+        "text": [],
+        "data": [],
+        "maps": [],
+        "assets": [],
+        "exec": []
+    }
+}
