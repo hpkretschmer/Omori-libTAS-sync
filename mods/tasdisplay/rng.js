@@ -1,14 +1,14 @@
 //=============================================================================
-// RNG Tracer
+// TAS Display: RNG tracer (key 2)
 //-----------------------------------------------------------------------------
-// Shows on screen how many times the game used its random number generator
+// Shows how many times the game used its random number generator
 // (Math.random) in the current frame, the values it got, and where the calls
 // came from.
 //
 // All randomness of the game comes from Math.random. The libTAS fork seeds it
 // with the initial time (the V8 flag --random-seed in the app manifest), so
 // it is one sequence of numbers, and its state is the number of calls since
-// boot, shown as "total" (without the call before this plugin was loaded).
+// boot, shown as "total" (without the call before this mod was loaded).
 //
 // Sources:
 //   ev 12,1,23        map event 12, page 1, line 23 of its commands
@@ -22,9 +22,6 @@
 //                     followers are "player" and "follower N")
 // followed by the name of the function that called Math.random, e.g.
 // "Game_Action.makeDamageValue". Lines are numbered as in the editor, from 1.
-//
-// The plugin does not change the random numbers or the game, so movies
-// sync with and without it.
 //
 // Prediction: the display also shows the seed and the next values, computed
 // from the seed as V8 does, and checks each call against them.
@@ -45,20 +42,21 @@
     'use strict';
 
     var MAX_LINES = 12;
+    var MAX_VALUES = 6;
 
-    /* Distance of the display from the top of the screen, below the display
-     * of the temporary variables mod */
-    var TOP = 90;
+    var fs = TasDisplay.fs;
+    var path = TasDisplay.path;
+    var env = TasDisplay.env;
+    var log = TasDisplay.logger('RNG_TRACE_LOG');
 
     var originalRandom = Math.random;
 
-    /* Number of calls since this plugin was loaded */
+    /* Number of calls since this mod was loaded */
     var total = 0;
 
     /* Calls of the current frame, by source: their number, and the first
      * MAX_VALUES values */
     var frameCalls = new Map();
-    var MAX_VALUES = 6;
 
     function addCalls(source, count, value) {
         var calls = frameCalls.get(source);
@@ -72,40 +70,8 @@
     }
     var frameCount = 0;
 
-    /* Context of the calls: a stack of labels for the interpreter commands
-     * and movements that are running */
-    var contexts = [];
-
-    //-------------------------------------------------------------------------
-    // Files
-    //-------------------------------------------------------------------------
-
-    /* Node's own fs: OneLoader gives plugins a require of its own, with a
-     * fs that only reads the game files */
-    var fs = null;
-    var path = null;
-    var gameFolder = '.';
-    try {
-        fs = process.mainModule.require('fs');
-        path = process.mainModule.require('path');
-        /* The main module is www/index.html */
-        gameFolder = path.dirname(path.dirname(process.mainModule.filename));
-    } catch (e) {
-        fs = null;
-    }
-
-    function env(name, defaultValue) {
-        var value = (typeof process !== 'undefined') ? process.env[name] : undefined;
-        return value ? value : defaultValue;
-    }
-
-    var logFd = null;
-    try {
-        if (fs && env('RNG_TRACE_LOG'))
-            logFd = fs.openSync(env('RNG_TRACE_LOG'), 'a');
-    } catch (e) {
-        logFd = null;
-    }
+    /* Lines of the calls of the current frame, for the log */
+    var frameCallLines = [];
 
     //-------------------------------------------------------------------------
     // Prediction
@@ -183,8 +149,8 @@
 
     /* The prediction: the block that contains the next calls, its first
      * index, and the state after it. The sequence starts at the first call
-     * ever, before this plugin was loaded, so the first call that the plugin
-     * sees tells where it is. */
+     * ever, before this mod was loaded, so the first call that the mod sees
+     * tells where it is. */
     var prediction = null;
     /* Why there is no prediction, '' while there is one or before the first
      * call */
@@ -223,14 +189,13 @@
         if (prediction.block[index - prediction.index] !== value) {
             prediction = null;
             predictionMessage = 'prediction wrong at #' + index;
-            if (logFd !== null)
-                frameCallLines.push('  ' + predictionMessage);
+            frameCallLines.push('  ' + predictionMessage);
         }
     }
 
     /* `count` predicted values from `index`, without changing the prediction
-     * (which must stay at the block of the next call: other mods ask for
-     * values further on) */
+     * (which must stay at the block of the next call: the battle forecast
+     * asks for values further on) */
     function predictedValues(index, count) {
         var cursor = {
             index: prediction.index,
@@ -245,10 +210,10 @@
         return values;
     }
 
-    /* For other mods (e.g. the battle forecast): the index of the next call,
-     * predicted values from an index (null without a prediction) and why
-     * there is no prediction. They do not call Math.random. */
-    window.RngTracer = {
+    /* For the other components (the battle forecast): the index of the next
+     * call, predicted values from an index (null without a prediction) and
+     * why there is no prediction. They do not call Math.random. */
+    TasDisplay.rng = window.RngTracer = {
         nextIndex: function() {
             return total + 1;
         },
@@ -277,7 +242,7 @@
 
     function dumpValues(real) {
         var count = Math.max(1, parseInt(env('RNG_DUMP_COUNT', '100000'), 10) || 100000);
-        var file = env('RNG_DUMP_FILE', path ? path.join(gameFolder, 'rng_dump.txt') : '');
+        var file = env('RNG_DUMP_FILE', path ? path.join(TasDisplay.gameFolder, 'rng_dump.txt') : '');
         if (!fs || !file) {
             showNotice('G: cannot write files');
             return;
@@ -294,8 +259,7 @@
                 values.push(value);
             }
             addCalls('hotkey G', count);
-            if (logFd !== null)
-                frameCallLines.push('  #' + first + '-#' + total + ' hotkey G (' + count + ' calls)');
+            frameCallLines.push('  #' + first + '-#' + total + ' hotkey G (' + count + ' calls)');
         } else {
             values = predictedValues(first, count);
         }
@@ -325,93 +289,6 @@
     // Sources
     //-------------------------------------------------------------------------
 
-    /* Command lists are found by identity, or else by content: the
-     * interpreters of a loaded save have copies of their lists. The owner
-     * of each list is cached, '' if it has none (e.g. lists of plugins). */
-    var listOwners = new WeakMap();
-
-    function sameList(a, b) {
-        if (a === b)
-            return true;
-        if (!a || !b || a.length !== b.length)
-            return false;
-        return JSON.stringify(a) === JSON.stringify(b);
-    }
-
-    /* Owner of `list` ("CE 104", "ev 12,1", "troop 5,2"), or '' */
-    function listOwner(interpreter, list) {
-        var owner = listOwners.get(list);
-        if (owner !== undefined)
-            return owner;
-
-        owner = '';
-        var candidates = [];
-        if (window.$dataCommonEvents) {
-            $dataCommonEvents.forEach(function(ce) {
-                if (ce)
-                    candidates.push(['CE ' + ce.id, ce.list]);
-            });
-        }
-        if (interpreter._eventId > 0 && window.$gameMap && interpreter._mapId === $gameMap.mapId()) {
-            var event = $gameMap.event(interpreter._eventId);
-            var pages = event ? event.event().pages : [];
-            pages.forEach(function(page, i) {
-                candidates.unshift(['ev ' + interpreter._eventId + ',' + (i + 1), page.list]);
-            });
-        }
-        if (window.$gameParty && $gameParty.inBattle() && window.$dataTroops && window.$gameTroop) {
-            var troop = $dataTroops[$gameTroop._troopId];
-            if (troop) {
-                troop.pages.forEach(function(page, i) {
-                    candidates.unshift(['troop ' + troop.id + ',' + (i + 1), page.list]);
-                });
-            }
-        }
-        for (var pass = 0; pass < 2 && !owner; pass++) {
-            for (var i = 0; i < candidates.length; i++) {
-                if (pass === 0 ? (candidates[i][1] === list) : sameList(candidates[i][1], list)) {
-                    owner = candidates[i][0];
-                    break;
-                }
-            }
-        }
-        listOwners.set(list, owner);
-        return owner;
-    }
-
-    /* `line` is the line of the command, from 1 */
-    function interpreterLabel(interpreter, line) {
-        var list = interpreter._list;
-        if (!list)
-            return 'script ' + line;
-        var owner = listOwner(interpreter, list);
-        if (owner)
-            return owner + ',' + line;
-        if (interpreter._eventId > 0)
-            return 'ev ' + interpreter._eventId + ',?,' + line;
-        return 'script ' + line;
-    }
-
-    function characterLabel(character) {
-        if (window.Game_Event && character instanceof Game_Event)
-            return 'ev ' + character.eventId();
-        if (window.Game_Follower && character instanceof Game_Follower)
-            return 'follower ' + character._memberIndex;
-        if (window.Game_Player && character instanceof Game_Player)
-            return 'player';
-        return character.constructor ? character.constructor.name : 'character';
-    }
-
-    /* Name of a stack frame, with the file and line if it has no name */
-    function siteName(site) {
-        var name = site.getFunctionName();
-        if (name)
-            return name;
-        var file = site.getFileName() || '';
-        file = decodeURIComponent(file.substring(file.lastIndexOf('/') + 1));
-        return '(anonymous) ' + file + ':' + site.getLineNumber();
-    }
-
     /* Names of minified code are short, or have a short object name, like
      * "n.shuffle" */
     function isMinified(name) {
@@ -424,27 +301,13 @@
      * the first caller that is not minified is added. */
     var skippedFunctions = { 'Math.randomInt': true };
     function callerName() {
-        var prepare = Error.prepareStackTrace;
-        var limit = Error.stackTraceLimit;
-        var sites;
-        try {
-            Error.prepareStackTrace = function(error, s) { return s; };
-            Error.stackTraceLimit = 12;
-            var holder = {};
-            Error.captureStackTrace(holder, tracedRandom);
-            sites = holder.stack;
-        } finally {
-            Error.prepareStackTrace = prepare;
-            Error.stackTraceLimit = limit;
-        }
-        if (!Array.isArray(sites))
-            return '?';
+        var sites = TasDisplay.callerSites(tracedRandom);
         var i = 0;
         while (i < sites.length && skippedFunctions[sites[i].getFunctionName()])
             i++;
         if (i >= sites.length)
             return '?';
-        var name = siteName(sites[i]);
+        var name = TasDisplay.siteName(sites[i]);
         if (isMinified(name)) {
             for (var j = i + 1; j < sites.length; j++) {
                 var caller = sites[j].getFunctionName();
@@ -455,93 +318,24 @@
         return name;
     }
 
-    /* Lines of the calls of the current frame, for the log */
-    var frameCallLines = [];
-
     function tracedRandom() {
         var value = originalRandom.apply(this, arguments);
         total++;
         var source = callerName();
-        if (contexts.length > 0)
-            source = contextChain() + ' ' + source;
+        var chain = TasDisplay.contextChain();
+        if (chain)
+            source = chain + ' ' + source;
         addCalls(source, 1, value);
         checkPrediction(total, value);
-        if (logFd !== null)
+        if (log.enabled)
             frameCallLines.push('  #' + total + ' ' + value.toPrecision(17) + ' ' + source);
         return value;
     }
     Math.random = tracedRandom;
 
-    function contextChain() {
-        return contexts.join(' > ');
-    }
-
-    /* Runs `fn` with the label of `labelOf(self)` as context */
-    function withContext(owner, name, labelOf) {
-        var original = owner[name];
-        owner[name] = function() {
-            contexts.push(labelOf(this));
-            try {
-                return original.apply(this, arguments);
-            } finally {
-                contexts.pop();
-            }
-        };
-    }
-
-    withContext(Game_Interpreter.prototype, 'executeCommand', function(interpreter) {
-        return interpreterLabel(interpreter, interpreter._index + 1);
-    });
-
-    /* A common event called by an event runs in a child interpreter, after
-     * the line of the call, so it shows as "ev 12,1,5 > CE 104,7" */
-    withContext(Game_Interpreter.prototype, 'updateChild', function(interpreter) {
-        return interpreterLabel(interpreter, interpreter._index);
-    });
-
-    /* Messages run after the command that added their text, as "text"
-     * with the source of that command (kept here, not in the game objects,
-     * which are saved) */
-    var textSource = '';
-    var gameMessageAdd = Game_Message.prototype.add;
-    Game_Message.prototype.add = function() {
-        textSource = contextChain();
-        return gameMessageAdd.apply(this, arguments);
-    };
-    withContext(Window_Message.prototype, 'update', function() {
-        return 'text' + (textSource ? ' ' + textSource : '');
-    });
-    withContext(Game_Event.prototype, 'updateSelfMovement', function(event) {
-        return characterLabel(event) + ' move';
-    });
-    withContext(Game_Character.prototype, 'processMoveCommand', function(character) {
-        return characterLabel(character) + ' route ' + (character._moveRouteIndex + 1);
-    });
-
     //-------------------------------------------------------------------------
     // Display
     //-------------------------------------------------------------------------
-
-    var overlay = null;
-    var shownText = null;
-
-    function createOverlay() {
-        overlay = document.createElement('div');
-        overlay.id = 'RngTracer';
-        var style = overlay.style;
-        style.position = 'absolute';
-        style.zIndex = 20;
-        style.pointerEvents = 'none';
-        style.whiteSpace = 'pre';
-        style.font = '11px monospace';
-        style.lineHeight = '13px';
-        style.color = '#fff';
-        style.background = 'rgba(0, 0, 0, 0.6)';
-        style.padding = '2px 4px';
-        style.maxWidth = '400px';
-        style.overflow = 'hidden';
-        document.body.appendChild(overlay);
-    }
 
     function frameLines() {
         var entries = Array.from(frameCalls.entries());
@@ -574,56 +368,28 @@
         return lines;
     }
 
-    function showFrame(lines) {
-        var canvas = Graphics._canvas;
-        if (!canvas)
-            return;
-        if (!overlay)
-            createOverlay();
-        overlay.style.top = (canvas.offsetTop + TOP) + 'px';
-        overlay.style.left = (canvas.offsetLeft + canvas.offsetWidth) + 'px';
-        overlay.style.transform = 'translateX(-100%)';
-        var text = lines.join('\n');
-        if (text !== shownText) {
-            overlay.textContent = text;
-            shownText = text;
-        }
-    }
-
-    //-------------------------------------------------------------------------
-    // Log
-    //-------------------------------------------------------------------------
-
     function logFrame(lines) {
-        if (logFd === null || frameCalls.size === 0)
+        if (!log.enabled || frameCalls.size === 0)
             return;
         lines = lines.filter(function(line) { return line.indexOf('\n') < 0; });
         var scene = SceneManager._scene ? SceneManager._scene.constructor.name : '-';
         var map = window.$gameMap ? $gameMap.mapId() : 0;
-        var text = 'update ' + frameCount + ' ' + scene + ' map ' + map + ' | ' + lines.join(' | ') + '\n';
+        var text = 'update ' + frameCount + ' ' + scene + ' map ' + map + ' | ' + lines.join(' | ');
         if (frameCallLines.length > 0)
-            text += frameCallLines.join('\n') + '\n';
-        try {
-            fs.writeSync(logFd, text);
-        } catch (e) {
-        }
+            text += '\n' + frameCallLines.join('\n');
+        log(text);
     }
 
-    //-------------------------------------------------------------------------
-    // Frames
-    //-------------------------------------------------------------------------
-
-    /* One call of SceneManager.update per frame: the display shows the calls
-     * of that update, and of what ran since the previous one (e.g. callbacks
-     * of loaded files) */
-    var sceneManagerUpdate = SceneManager.update;
-    SceneManager.update = function() {
-        sceneManagerUpdate.apply(this, arguments);
+    /* The calls of the last update of the scene, and of what ran since the
+     * previous one (e.g. callbacks of loaded files) */
+    function update(shown) {
         frameCount++;
         var lines = frameLines();
         logFrame(lines.slice(0, 1).concat(lines.slice(2)));
-        showFrame(lines);
         frameCalls.clear();
         frameCallLines = [];
-    };
+        return shown ? lines.join('\n').split('\n') : [];
+    }
+
+    TasDisplay.register({ id: 'rng', key: 2, title: 'RNG', area: 'right', update: update });
 })();

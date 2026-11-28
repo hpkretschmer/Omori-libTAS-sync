@@ -1,5 +1,5 @@
 //=============================================================================
-// Timer Display
+// TAS Display: timers (key 3)
 //-----------------------------------------------------------------------------
 // Shows on screen the timers that are counting down in the current frame:
 // what events, move routes, the screen, messages, animations and battles are
@@ -38,8 +38,6 @@
 // Waits of 1 frame (e.g. in loops of parallel events) are not shown, and
 // events and characters only in the map scene, where they run.
 //
-// The plugin only reads the game, so movies sync with and without it.
-//
 // Environment variable:
 //   TIMER_LOG    file to which every frame with timers is written
 //=============================================================================
@@ -47,33 +45,11 @@
 (function() {
     'use strict';
 
-    var MAX_LINES = 20;
+    var MAX_LINES = 16;
 
-    /* Distance of the display from the top of the screen, below the display
-     * of the temporary variables mod. The RNG tracer is on the right. */
-    var TOP = 90;
-
-    //-------------------------------------------------------------------------
-    // Files
-    //-------------------------------------------------------------------------
-
-    /* Node's own fs: OneLoader gives plugins a require of its own, with a
-     * fs that only reads the game files */
-    var fs = null;
-    try {
-        fs = process.mainModule.require('fs');
-    } catch (e) {
-        fs = null;
-    }
-
-    var logFd = null;
-    try {
-        var logFile = (typeof process !== 'undefined') ? process.env.TIMER_LOG : undefined;
-        if (fs && logFile)
-            logFd = fs.openSync(logFile, 'a');
-    } catch (e) {
-        logFd = null;
-    }
+    var log = TasDisplay.logger('TIMER_LOG');
+    var interpreterLabel = TasDisplay.interpreterLabel;
+    var characterLabel = TasDisplay.characterLabel;
 
     //-------------------------------------------------------------------------
     // Totals
@@ -130,86 +106,6 @@
     //-------------------------------------------------------------------------
     // Sources
     //-------------------------------------------------------------------------
-
-    /* Command lists are found by identity, or else by content: the
-     * interpreters of a loaded save have copies of their lists. The owner
-     * of each list is cached, '' if it has none (e.g. lists of plugins). */
-    var listOwners = new WeakMap();
-
-    function sameList(a, b) {
-        if (a === b)
-            return true;
-        if (!a || !b || a.length !== b.length)
-            return false;
-        return JSON.stringify(a) === JSON.stringify(b);
-    }
-
-    /* Owner of `list` ("CE 104", "ev 12,1", "troop 5,2"), or '' */
-    function listOwner(interpreter, list) {
-        var owner = listOwners.get(list);
-        if (owner !== undefined)
-            return owner;
-
-        owner = '';
-        var candidates = [];
-        if (window.$dataCommonEvents) {
-            $dataCommonEvents.forEach(function(ce) {
-                if (ce)
-                    candidates.push(['CE ' + ce.id, ce.list]);
-            });
-        }
-        /* $dataMap is null while a map is loading */
-        if (interpreter._eventId > 0 && window.$gameMap && window.$dataMap && interpreter._mapId === $gameMap.mapId()) {
-            var event = $gameMap.event(interpreter._eventId);
-            var pages = event ? event.event().pages : [];
-            pages.forEach(function(page, i) {
-                candidates.unshift(['ev ' + interpreter._eventId + ',' + (i + 1), page.list]);
-            });
-        }
-        if (window.$gameParty && $gameParty.inBattle() && window.$dataTroops && window.$gameTroop) {
-            var troop = $dataTroops[$gameTroop._troopId];
-            if (troop) {
-                troop.pages.forEach(function(page, i) {
-                    candidates.unshift(['troop ' + troop.id + ',' + (i + 1), page.list]);
-                });
-            }
-        }
-        for (var pass = 0; pass < 2 && !owner; pass++) {
-            for (var i = 0; i < candidates.length; i++) {
-                if (pass === 0 ? (candidates[i][1] === list) : sameList(candidates[i][1], list)) {
-                    owner = candidates[i][0];
-                    break;
-                }
-            }
-        }
-        listOwners.set(list, owner);
-        return owner;
-    }
-
-    /* `line` is the line of the command, from 1 */
-    function interpreterLabel(interpreter, line) {
-        var list = interpreter._list;
-        if (!list)
-            return 'script ' + line;
-        var owner = listOwner(interpreter, list);
-        if (owner)
-            return owner + ',' + line;
-        if (interpreter._eventId > 0)
-            return 'ev ' + interpreter._eventId + ',?,' + line;
-        return 'script ' + line;
-    }
-
-    function characterLabel(character) {
-        if (!character)
-            return '?';
-        if (window.Game_Event && character instanceof Game_Event)
-            return 'ev ' + character.eventId();
-        if (window.Game_Follower && character instanceof Game_Follower)
-            return 'follower ' + character._memberIndex;
-        if (window.Game_Player && character instanceof Game_Player)
-            return 'player';
-        return character.constructor ? character.constructor.name : 'character';
-    }
 
     /* Label of the target sprite of an animation or balloon. Animations of
      * battlers target a child of the battler's sprite, and those of actors in
@@ -542,76 +438,29 @@
         return pad(count, 9) + ' ' + kind + ' ' + line[3];
     }
 
-    var overlay = null;
-    var shownText = null;
-
-    function createOverlay() {
-        overlay = document.createElement('div');
-        overlay.id = 'TimerDisplay';
-        var style = overlay.style;
-        style.position = 'absolute';
-        style.zIndex = 20;
-        style.pointerEvents = 'none';
-        style.whiteSpace = 'pre';
-        style.font = '11px monospace';
-        style.lineHeight = '13px';
-        style.color = '#fff';
-        style.background = 'rgba(0, 0, 0, 0.6)';
-        style.padding = '2px 4px';
-        style.maxWidth = '380px';
-        style.overflow = 'hidden';
-        document.body.appendChild(overlay);
-    }
-
-    function showFrame(text) {
-        var canvas = Graphics._canvas;
-        if (!canvas)
-            return;
-        if (!overlay)
-            createOverlay();
-        overlay.style.top = (canvas.offsetTop + TOP) + 'px';
-        overlay.style.left = canvas.offsetLeft + 'px';
-        overlay.style.display = text ? '' : 'none';
-        if (text !== shownText) {
-            overlay.textContent = text;
-            shownText = text;
-        }
-    }
-
-    //-------------------------------------------------------------------------
-    // Frames
-    //-------------------------------------------------------------------------
-
     var frameCount = 0;
 
     function logFrame(formatted) {
-        if (logFd === null || formatted.length === 0)
+        if (!log.enabled || formatted.length === 0)
             return;
         var scene = SceneManager._scene ? SceneManager._scene.constructor.name : '-';
         var map = window.$gameMap ? $gameMap.mapId() : 0;
-        var text = 'update ' + frameCount + ' ' + scene + ' map ' + map + '\n  ' + formatted.join('\n  ') + '\n';
-        try {
-            fs.writeSync(logFd, text);
-        } catch (e) {
-        }
+        log('update ' + frameCount + ' ' + scene + ' map ' + map + '\n  ' + formatted.join('\n  '));
     }
 
-    /* One call of SceneManager.update per frame: the display shows the
-     * timers at the end of it */
-    var sceneManagerUpdate = SceneManager.update;
-    SceneManager.update = function() {
-        sceneManagerUpdate.apply(this, arguments);
+    /* The timers at the end of the update. They are read also while hidden,
+     * so that their totals stay right. */
+    function update(shown) {
         frameCount++;
-        var formatted;
-        try {
-            formatted = collect().map(formatLine);
-        } catch (e) {
-            formatted = ['timer display error: ' + e.message];
-        }
+        var formatted = collect().map(formatLine);
         logFrame(formatted);
-        var shown = formatted.slice(0, MAX_LINES);
+        if (!shown)
+            return [];
+        var lines = formatted.slice(0, MAX_LINES);
         if (formatted.length > MAX_LINES)
-            shown.push('+' + (formatted.length - MAX_LINES) + ' more');
-        showFrame(shown.join('\n'));
-    };
+            lines.push('+' + (formatted.length - MAX_LINES) + ' more');
+        return lines;
+    }
+
+    TasDisplay.register({ id: 'timers', key: 3, title: 'timers', area: 'left', update: update });
 })();

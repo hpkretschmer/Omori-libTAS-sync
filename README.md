@@ -35,9 +35,40 @@ If you added the script to `index.html` with an earlier version of this guide, r
 
 Earlier versions of the script, for loading it from `index.html`, are in the [releases](https://github.com/hpkretschmer/Omori-libTAS-sync/releases) and the git history of this repository.
 
-## RNG tracer mod
+## TAS display mod
 
-[`mods/rngtracer`](mods/rngtracer) is a OneLoader mod for planning RNG manipulation. All randomness of OMORI comes from `Math.random`, which the libTAS fork seeds with the initial time of the movie (see below). The mod shows on the right of the screen how many times the game called it in the current frame, the total since boot, and for each source of calls the number of calls, the values they got (the first 6) and the source, e.g. `2 [0.4721 0.0913] text ev 34,2,7 Game_System.getMessageSound`. Sources are:
+[`mods/tasdisplay`](mods/tasdisplay) is a OneLoader mod that shows information for TASing on top of the game, in boxes with a monospace font. It has five components, which the digit keys show and hide:
+
+| Key | Component | Place |
+|---|---|---|
+| 1 | general information | top left |
+| 2 | RNG tracer | top right |
+| 3 | timers | top left, below the general information |
+| 4 | changes of switches and variables | bottom left |
+| 5 | battle forecast | bottom left, above the changes |
+
+**0** shows or hides all of them. After a key, the keys are shown for 3 seconds, with the shown components in brackets. The keys are inputs of the game, so they are recorded in the movie, and loading a savestate also restores which components are shown. The game does not use the digit keys, except to type a name. The environment variable `TAS_DISPLAY` sets the components that are shown at first, e.g. `TAS_DISPLAY=info,rng` (default: all; names `info`, `rng`, `timers`, `changes`, `battle`).
+
+The boxes stay clear of the on-screen display of libTAS: the frame counter and the menu bar at the top left, RAM watches at the top right, the inputs at the bottom left and the messages at the bottom right (80 pixels of the window at the top, 50 at the bottom).
+
+To install it, zip the files of the folder (`mod.json` and the `.js` files) into `www/mods/tasdisplay.zip`, and enable "TAS Display" in OneLoader's mod list (the change applies when the game restarts). It replaces the separate RNG tracer, timer display, battle forecast and change tracker mods of earlier versions of this repository, and shows what the Temporary Variable Displayer mod shows, so those should be disabled. It does not change the random numbers or anything in the game (except the RNG tracer's Shift+G), so movies sync with and without it.
+
+### General information (key 1)
+
+```
+map 151 -- JUNKYARD (X)
+pos 12,13  real 12.00,13.00  down  dash moving
+click 8,44  dest 8,44
+front ev 12 action  here ev 4 touch
+#1001 8  #1002 16  #1003 3  S1607 off
+Scene_Map  lag 2 here, 6 total
+```
+
+The map's id, its name in the editor and the name that the game shows; the tile of the player, its exact position (between tiles while it moves), direction and state; the last tile clicked with the mouse and the destination that the player walks to; the events in front of and under the player, with their trigger; the temporary variables 1001 to 1003 and switch 1607 (as the Temporary Variable Displayer mod); the scene, and the lag: frames of libTAS in which the scene did not update (e.g. while a new scene prepares), in this scene and in total. Frames that libTAS holds back while the game loads files are not frames at all, so they are not lag. In battles, the troop and the turn are shown instead of the map lines.
+
+### RNG tracer (key 2)
+
+For planning RNG manipulation. All randomness of OMORI comes from `Math.random`, which the libTAS fork seeds with the initial time of the movie (see below). It shows on the right of the screen how many times the game called it in the current frame, the total since boot, and for each source of calls the number of calls, the values they got (the first 6) and the source, e.g. `2 [0.4721 0.0913] text ev 34,2,7 Game_System.getMessageSound`. Sources are:
 
 | Source | Meaning |
 |---|---|
@@ -51,11 +82,11 @@ Earlier versions of the script, for loading it from `index.html`, are in the [re
 
 Each source is followed by the function that called `Math.random`, e.g. `Game_System.getMessageSound`. The same total at the same point means the same random numbers from there on.
 
-To install it, zip `mod.json` and `rng_tracer.js` into `www/mods/rngtracer.zip`. It can be turned on and off in OneLoader's mod list (the change applies when the game restarts). It does not change the random numbers or anything in the game, so movies sync with and without it. With the environment variable `RNG_TRACE_LOG` set to a file path, each frame with calls is also written to that file, with the index, value and source of each call.
+With the environment variable `RNG_TRACE_LOG` set to a file path, each frame with calls is also written to that file, with the index, value and source of each call.
 
-### Predicting the random numbers
+#### Predicting the random numbers
 
-The libTAS fork (from commit [2f35cd90](https://github.com/hpkretschmer/libTAS/commit/2f35cd90)) gives NW.js games the V8 flag `--random-seed=<initial time>` (in the `js-flags` of the manifest that it gives NW.js, together with the injected script). Otherwise V8 would seed `Math.random` from `/dev/urandom`, through a generator that it also uses for other things (e.g. identity hashes of objects), so the random numbers would depend on the timing of the game's threads. With the flag, they only depend on the initial time in the movie settings (1 by default), and the value of each call follows from its index (the total of the mod).
+The libTAS fork (from commit [2f35cd90](https://github.com/hpkretschmer/libTAS/commit/2f35cd90)) gives NW.js games the V8 flag `--random-seed=<initial time>` (in the `js-flags` of the manifest that it gives NW.js, together with the injected script). Otherwise V8 would seed `Math.random` from `/dev/urandom`, through a generator that it also uses for other things (e.g. identity hashes of objects), so the random numbers would depend on the timing of the game's threads. With the flag, they only depend on the initial time in the movie settings (1 by default), and the value of each call follows from its index (the total of the RNG tracer).
 
 `Math.random` of NW.js 0.29 (V8 6.5, `Runtime_GenerateRandomNumbers` in `src/runtime/runtime-maths.cc`) is xorshift128+ from the state `(seed, seed)`: each value is the low 52 bits of `state0 + state1`, divided by 2^52, so the values are multiples of 2^-52 from 0 to 1 - 2^-52. V8 keeps a cache of 64 doubles: it generates 62 values into it and returns them from the end, so each block of 62 values comes in reverse order, and the last 2 entries hold `state0` and `state1` as doubles. Storing a double replaces any NaN by the canonical NaN (`FixedDoubleArray::set`), so a state whose bits are a NaN becomes `0x7FF8000000000000` after its block, and the sequence continues from there (about once every 1000 blocks).
 
@@ -66,15 +97,15 @@ The libTAS fork (from commit [2f35cd90](https://github.com/hpkretschmer/libTAS/c
 
 `--seed` is the initial time of the movie. The sequence starts at index 0: OMORI calls `Math.random` once before the mod loads.
 
-The mod reads the seed from the manifest, shows it next to the total and the next 5 values below, and checks every call against the prediction: if one differs, it shows `prediction wrong at #N`.
+The RNG tracer reads the seed from the manifest, shows it next to the total and the next 5 values below, and checks every call against the prediction: if one differs, it shows `prediction wrong at #N`.
 
-### Hotkey G
+#### Hotkey G
 
-**G** writes the next 100000 values (`RNG_DUMP_COUNT`) to `rng_dump.txt` in the game folder (`RNG_DUMP_FILE`), one `index value` per line, as `rngtool.py dump`. The values are computed, so the game's random numbers stay the same: no savestate is needed. **Shift+G** calls `Math.random` for real instead: make a savestate before and load it after. The key press is recorded in the movie, but the game does not use G (except to type a name, or if a control is bound to G in the options, which the mod warns about).
+**G** writes the next 100000 values (`RNG_DUMP_COUNT`) to `rng_dump.txt` in the game folder (`RNG_DUMP_FILE`), one `index value` per line, as `rngtool.py dump`. The values are computed, so the game's random numbers stay the same: no savestate is needed. **Shift+G** calls `Math.random` for real instead: make a savestate before and load it after. The key press is recorded in the movie, but the game does not use G (except to type a name, or if a control is bound to G in the options, which the RNG tracer warns about).
 
-## Timer display mod
+### Timers (key 3)
 
-[`mods/timerdisplay`](mods/timerdisplay) is a OneLoader mod that shows on the left of the screen the timers that count down in the current frame, one per line as `left/total kind source`, e.g.
+Shows on the left of the screen, below the general information, the timers that count down in the current frame, one per line as `left/total kind source`, e.g.
 
 ```
     45/60 Wait       ev 12,1,23
@@ -97,11 +128,26 @@ waits for route player 3/7  ev 58,3,6
 | `battle wait`, `battle waits for ...` | waits of the battle log, e.g. of action sequences |
 | `animation`, `balloon`, `video` | animations (with their target), balloons and videos that are playing |
 
-1-frame waits (e.g. in the loops of parallel events) are not shown. Events and characters are only shown on the map, where they run. Install it like the RNG tracer: zip `mod.json` and `timer_display.js` into `www/mods/timerdisplay.zip`. It only reads the game, so movies sync with and without it. With the environment variable `TIMER_LOG` set to a file path, each frame with timers is also written to that file.
+1-frame waits (e.g. in the loops of parallel events) are not shown. Events and characters are only shown on the map, where they run. With the environment variable `TIMER_LOG` set to a file path, each frame with timers is also written to that file.
 
-## Battle forecast mod
+### Changes (key 4)
 
-[`mods/battleforecast`](mods/battleforecast) is a OneLoader mod that shows in battles, above the energy bar, what the random numbers will do to an action, from the values that the RNG tracer predicts. It needs the RNG tracer mod (from this version on, which shares its prediction with other mods).
+Shows at the bottom left of the screen which switches, variables and self switches changed, with the old and new value and the source of the change:
+
+```
+now    V 1073 Watering_Decay   24 > 25    ev 21,3,150 > CE 31,31 > CE 422,21 Control Variables
+-54f   S 1140 [BREAKTIME CHAT] off > on x3  ev 16,2,4 Control Switches
+-54f   self 164,11,A           off > on   ev 11,2,2 Control Self Switch
+-57f   V 10 Teleport X         10 > 35    ev 2,3,266 Script
+```
+
+The changes of the current frame are marked `now`, followed by the latest earlier ones with how many frames ago they happened. A switch or variable that changed several times is shown once, with its latest change and the number of changes (`x3`). Sources are named as in the RNG tracer, followed by the event command (`Control Switches`, `Control Variables`, `Control Self Switch`, `Script`) or the function that changed the value. The values are also compared at the end of every frame, so changes that a plugin writes directly into the game's arrays are found too, with the source `?`.
+
+With the environment variable `CHANGE_LOG` set to a file path, every change is written to that file. `CHANGE_IGNORE` hides switches and variables that change too often, e.g. `CHANGE_IGNORE=V12,S500` (they are still logged).
+
+### Battle forecast (key 5)
+
+Shows in battles, at the bottom left, what the random numbers will do to an action, from the values that the RNG tracer predicts (also while the RNG tracer is hidden).
 
 While an action runs, from its start until its end, it shows for each target, in the order the game rolls them, the chances, the minimum and maximum damage with and without a critical hit, and the outcome at the index of the random number where its rolls start:
 
@@ -114,22 +160,7 @@ While a command is chosen, the action has not started, so it shows the outcome i
 
 The rolls are those of the game: magic reflection and counter attack (`BattleManager.invokeAction` of YEP_BattleEngineCore), hit, evasion and critical hit (`Game_Action.apply`), the damage (`Game_Action.makeDamageValue` with its variance), then one random number per state to add or remove and per debuff of the skill. The damage is computed by the game's own functions (so with emotions, elements, states and the damage steps of YEP_DamageCore), with `Math.random` returning the predicted values and a copy of the target's result. Damage formulas that change the game, e.g. `$gameVariables.setValue(...)`, are not run: their damage shows as `?`.
 
-After an action hits a target, the mod compares the forecast with the result, and shows a wrong forecast (`forecast was ..., result ...`). With the environment variable `BATTLE_LOG` set to a file path, each hit target is written to that file with the forecast and the result, and so is the forecast while commands are chosen. Install it like the RNG tracer: zip `mod.json` and `battle_forecast.js` into `www/mods/battleforecast.zip`. It does not change the random numbers or the game, so movies sync with and without it.
-
-## Change tracker mod
-
-[`mods/changetracker`](mods/changetracker) is a OneLoader mod that shows at the bottom left of the screen which switches, variables and self switches changed, with the old and new value and the source of the change:
-
-```
-now    V 1073 Watering_Decay   24 > 25    ev 21,3,150 > CE 31,31 > CE 422,21 Control Variables
--54f   S 1140 [BREAKTIME CHAT] off > on x3  ev 16,2,4 Control Switches
--54f   self 164,11,A           off > on   ev 11,2,2 Control Self Switch
--57f   V 10 Teleport X         10 > 35    ev 2,3,266 Script
-```
-
-The changes of the current frame are marked `now`, followed by the latest earlier ones with how many frames ago they happened. A switch or variable that changed several times is shown once, with its latest change and the number of changes (`x3`). Sources are named as in the RNG tracer, followed by the event command (`Control Switches`, `Control Variables`, `Control Self Switch`, `Script`) or the function that changed the value. The values are also compared at the end of every frame, so changes that a plugin writes directly into the game's arrays are found too, with the source `?`.
-
-Install it like the RNG tracer: zip `mod.json` and `change_tracker.js` into `www/mods/changetracker.zip`. It only reads the game, so movies sync with and without it. With the environment variable `CHANGE_LOG` set to a file path, every change is written to that file. `CHANGE_IGNORE` hides switches and variables that change too often, e.g. `CHANGE_IGNORE=V12,S500` (they are still logged).
+After an action hits a target, it compares the forecast with the result, and shows a wrong forecast (`forecast was ..., result ...`). With the environment variable `BATTLE_LOG` set to a file path, each hit target is written to that file with the forecast and the result, and so is the forecast while commands are chosen.
 
 ## Technical details
 

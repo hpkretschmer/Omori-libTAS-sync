@@ -1,13 +1,14 @@
 //=============================================================================
-// Battle Forecast
+// TAS Display: battle forecast (key 5)
 //-----------------------------------------------------------------------------
 // Shows in battles what the random numbers will do to an action: whether it
 // hits, misses, is evaded or crits, and its damage, from the values that the
 // RNG tracer mod predicts. Also the chances and the minimum and maximum
 // damage, with and without a critical hit.
 //
-// Needs the RNG tracer mod (rngtracer), which predicts Math.random from the
-// seed that the libTAS fork gives V8.
+// It uses the prediction of the RNG tracer component, which predicts
+// Math.random from the seed that the libTAS fork gives V8 (also while the
+// RNG tracer is hidden).
 //
 // While an action runs (from its start until its end), each line is the
 // outcome for one target, in the order the game rolls them, e.g.
@@ -32,9 +33,6 @@
 // a copy of the target's result. Damage formulas that change the game (e.g.
 // "$gameVariables.setValue(...)") are not run: their damage shows as "?".
 //
-// The plugin does not change the random numbers or the game, so movies sync
-// with and without it.
-//
 // Environment variable:
 //   BATTLE_LOG   file to which each hit target is written, with the
 //                forecast and the result, and the forecast while commands
@@ -47,41 +45,9 @@
     /* Outcomes shown for the next random numbers while choosing commands */
     var OFFSETS = 10;
 
-    /* Bottom of the display, as a part of the screen height: above the
-     * energy bar and the portraits of the battle screen, below the displays
-     * of the other mods at the top */
-    var BOTTOM = 0.76;
+    var log = TasDisplay.logger('BATTLE_LOG');
 
-    //-------------------------------------------------------------------------
-    // Files
-    //-------------------------------------------------------------------------
-
-    var fs = null;
-    try {
-        fs = process.mainModule.require('fs');
-    } catch (e) {
-        fs = null;
-    }
-
-    var logFd = null;
-    try {
-        var logFile = (typeof process !== 'undefined') ? process.env.BATTLE_LOG : undefined;
-        if (fs && logFile)
-            logFd = fs.openSync(logFile, 'a');
-    } catch (e) {
-        logFd = null;
-    }
-
-    function log(text) {
-        if (logFd === null)
-            return;
-        try {
-            fs.writeSync(logFd, text + '\n');
-        } catch (e) {
-        }
-    }
-
-    if (logFd !== null) {
+    if (log.enabled) {
         window.addEventListener('error', function(event) {
             log('page error: ' + event.message + ' at ' + event.filename + ':' + event.lineno +
                 (event.error && event.error.stack ? '\n' + event.error.stack : ''));
@@ -93,7 +59,7 @@
     //-------------------------------------------------------------------------
 
     function tracer() {
-        return window.RngTracer || null;
+        return TasDisplay.rng || null;
     }
 
     /* A cursor on the predicted values from `index` */
@@ -480,7 +446,7 @@
             return [];
         var rng = tracer();
         if (!rng)
-            return ['battle forecast: needs the RNG tracer mod'];
+            return ['battle forecast: no RNG tracer'];
         if (rng.status())
             return ['battle forecast: ' + rng.status()];
         var lines;
@@ -506,47 +472,11 @@
         return lines;
     }
 
-    var overlay = null;
-    var shownText = null;
-
-    function createOverlay() {
-        overlay = document.createElement('div');
-        overlay.id = 'BattleForecast';
-        var style = overlay.style;
-        style.position = 'absolute';
-        style.zIndex = 20;
-        style.pointerEvents = 'none';
-        style.whiteSpace = 'pre';
-        style.font = '11px monospace';
-        style.lineHeight = '13px';
-        style.color = '#fff';
-        style.background = 'rgba(0, 0, 0, 0.6)';
-        style.padding = '2px 4px';
-        style.maxWidth = '600px';
-        style.overflow = 'hidden';
-        style.transform = 'translate(-50%, -100%)';
-        document.body.appendChild(overlay);
-    }
-
-    function showFrame(text) {
-        var canvas = Graphics._canvas;
-        if (!canvas)
-            return;
-        if (!overlay)
-            createOverlay();
-        overlay.style.top = (canvas.offsetTop + canvas.offsetHeight * BOTTOM) + 'px';
-        overlay.style.left = (canvas.offsetLeft + canvas.offsetWidth / 2) + 'px';
-        overlay.style.display = text ? '' : 'none';
-        if (text !== shownText) {
-            overlay.textContent = text;
-            shownText = text;
-        }
-    }
-
-    var sceneManagerUpdate = SceneManager.update;
-    SceneManager.update = function() {
-        sceneManagerUpdate.apply(this, arguments);
+    /* Forecasts are also checked while hidden */
+    function update(shown) {
         frameCount++;
-        showFrame(frameLines().join('\n'));
-    };
+        return shown ? frameLines() : [];
+    }
+
+    TasDisplay.register({ id: 'battle', key: 5, title: 'battle', area: 'bottom', update: update });
 })();
