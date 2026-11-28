@@ -228,9 +228,10 @@
         }
     }
 
-    /* `count` predicted values from `index`, without changing the prediction */
+    /* `count` predicted values from `index`, without changing the prediction
+     * (which must stay at the block of the next call: other mods ask for
+     * values further on) */
     function predictedValues(index, count) {
-        advance(prediction, index);
         var cursor = {
             index: prediction.index,
             state: [prediction.state[0].slice(), prediction.state[1].slice()],
@@ -243,6 +244,21 @@
         }
         return values;
     }
+
+    /* For other mods (e.g. the battle forecast): the index of the next call,
+     * predicted values from an index (null without a prediction) and why
+     * there is no prediction. They do not call Math.random. */
+    window.RngTracer = {
+        nextIndex: function() {
+            return total + 1;
+        },
+        predict: function(index, count) {
+            return prediction ? predictedValues(index, count) : null;
+        },
+        status: function() {
+            return prediction ? '' : (predictionMessage || 'waiting for the first call');
+        }
+    };
 
     //-------------------------------------------------------------------------
     // Hotkey

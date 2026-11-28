@@ -99,6 +99,23 @@ waits for route player 3/7  ev 58,3,6
 
 1-frame waits (e.g. in the loops of parallel events) are not shown. Events and characters are only shown on the map, where they run. Install it like the RNG tracer: zip `mod.json` and `timer_display.js` into `www/mods/timerdisplay.zip`. It only reads the game, so movies sync with and without it. With the environment variable `TIMER_LOG` set to a file path, each frame with timers is also written to that file.
 
+## Battle forecast mod
+
+[`mods/battleforecast`](mods/battleforecast) is a OneLoader mod that shows in battles, above the energy bar, what the random numbers will do to an action, from the values that the RNG tracer predicts. It needs the RNG tracer mod (from this version on, which shares its prediction with other mods).
+
+While an action runs, from its start until its end, it shows for each target, in the order the game rolls them, the chances, the minimum and maximum damage with and without a critical hit, and the outcome at the index of the random number where its rolls start:
+
+```
+OMORI ATTACK > DOWNLOAD WINDOW  hit 100%  crit 5%  dmg 17-25  crit 27-39
+  #118  HIT 21
+```
+
+While a command is chosen, the action has not started, so it shows the outcome if the action started at each of the next 10 random numbers, for each possible target: `from #118: 21 21 C33 M 24 ...`, with the damage of a hit, `C` for a critical hit, `M` for a miss, `E` for an evasion, `R` for a magic reflection and `X` for a counter attack. Enemy AI and the turn order may roll random numbers before the first action of the turn.
+
+The rolls are those of the game: magic reflection and counter attack (`BattleManager.invokeAction` of YEP_BattleEngineCore), hit, evasion and critical hit (`Game_Action.apply`), the damage (`Game_Action.makeDamageValue` with its variance), then one random number per state to add or remove and per debuff of the skill. The damage is computed by the game's own functions (so with emotions, elements, states and the damage steps of YEP_DamageCore), with `Math.random` returning the predicted values and a copy of the target's result. Damage formulas that change the game, e.g. `$gameVariables.setValue(...)`, are not run: their damage shows as `?`.
+
+After an action hits a target, the mod compares the forecast with the result, and shows a wrong forecast (`forecast was ..., result ...`). With the environment variable `BATTLE_LOG` set to a file path, each hit target is written to that file with the forecast and the result, and so is the forecast while commands are chosen. Install it like the RNG tracer: zip `mod.json` and `battle_forecast.js` into `www/mods/battleforecast.zip`. It does not change the random numbers or the game, so movies sync with and without it.
+
 ## Technical details
 
 The frame signal is a call to `fs.readlinkSync('/libtas/page_frame')`, which libTAS intercepts in its `readlink()` hook and answers with the inputs of the frame. At the end of each frame, the script calls `fs.accessSync()` on `/libtas/page_frame_end` or `/libtas/page_frame_end_nodraw`. This is documented in `src/library/PageFrame.h` of the libTAS fork, and the injection in `src/library/PageScript.h`.
