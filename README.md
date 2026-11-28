@@ -72,6 +72,33 @@ The mod reads the seed from the manifest, shows it next to the total and the nex
 
 **G** writes the next 100000 values (`RNG_DUMP_COUNT`) to `rng_dump.txt` in the game folder (`RNG_DUMP_FILE`), one `index value` per line, as `rngtool.py dump`. The values are computed, so the game's random numbers stay the same: no savestate is needed. **Shift+G** calls `Math.random` for real instead: make a savestate before and load it after. The key press is recorded in the movie, but the game does not use G (except to type a name, or if a control is bound to G in the options, which the mod warns about).
 
+## Timer display mod
+
+[`mods/timerdisplay`](mods/timerdisplay) is a OneLoader mod that shows on the left of the screen the timers that count down in the current frame, one per line as `left/total kind source`, e.g.
+
+```
+    45/60 Wait       ev 12,1,23
+    12/30 route wait ev 5 route 4
+     8/24 Fadeout    ev 3,1,5 > CE 104,7
+waits for route player 3/7  ev 58,3,6
+```
+
+`left` is the game's own counter: the waiting ends in the frame after it shows 0, and that frame is shown too. Sources are named as in the RNG tracer (`ev 12,1,23`, `CE 104,7`, `troop 5,2,3`, `ev 5 route 4` for command 4 of a move route of event 5, `auto route` for an event's own custom movement). It shows:
+
+| Kind | Timer |
+|---|---|
+| `Wait`, `Fadeout`, `Fadein`, `Tint Screen`, `Flash`, `Shake`, `Move Picture`, `Tint Picture`, `Weather`, `Plugin cmd` | the wait of that event command (e.g. "Wait for Completion"); plugin commands are e.g. the waits of SRD_WaitOptions |
+| `waits for ...` | what an event waits for without a counter: a message, a move route (with the character and its progress), an animation, a balloon, images, a video, or a wait of a plugin (`se`, `me`, `pictureAnimation`, ...) |
+| `route wait` | a Wait command in a move route, also the random waits of GALV_MoveRouteExtras (`?` instead of the line if it started before a save was loaded) |
+| `jump` | a jump of a character |
+| `next step` | when an event with random, approaching or custom autonomous movement takes its next step (its movement frequency) |
+| screen | fades, tints, flashes, shakes, zooms and weather of the screen, moving and tinting pictures, the countdown timer, scene fades and the encounter effect |
+| `text wait`, `message waits for input` | waits in the text of a message (`\.`, `\|`), and waiting for a key |
+| `battle wait`, `battle waits for ...` | waits of the battle log, e.g. of action sequences |
+| `animation`, `balloon`, `video` | animations (with their target), balloons and videos that are playing |
+
+1-frame waits (e.g. in the loops of parallel events) are not shown. Events and characters are only shown on the map, where they run. Install it like the RNG tracer: zip `mod.json` and `timer_display.js` into `www/mods/timerdisplay.zip`. It only reads the game, so movies sync with and without it. With the environment variable `TIMER_LOG` set to a file path, each frame with timers is also written to that file.
+
 ## Technical details
 
 The frame signal is a call to `fs.readlinkSync('/libtas/page_frame')`, which libTAS intercepts in its `readlink()` hook and answers with the inputs of the frame. At the end of each frame, the script calls `fs.accessSync()` on `/libtas/page_frame_end` or `/libtas/page_frame_end_nodraw`. This is documented in `src/library/PageFrame.h` of the libTAS fork, and the injection in `src/library/PageScript.h`.
