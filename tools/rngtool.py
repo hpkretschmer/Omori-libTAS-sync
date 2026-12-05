@@ -23,8 +23,8 @@ Examples:
   rngtool.py search --seed 1 --from 2481 --where "int(v * 100) == 99"
   rngtool.py dump --seed 1 --from 2481 --count 100000 -o values.txt
 
-Indices are those of the RNG tracer: index 1 is the first call after the mod loaded,
-and the sequence starts at index 0 (OMORI calls Math.random once before the mod loads).
+The sequence starts at index 0. OMORI calls Math.random twice before the TAS Display
+mod loads, so the RNG tracer's #N is index N + 1 here.
 """
 
 import argparse

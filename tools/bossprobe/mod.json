@@ -1,0 +1,9 @@
+{
+    "id": "bossprobe",
+    "name": "Boss probe",
+    "description": "Logs the random numbers before the BOSS fight whose number depends on the seed, for tools/bossseed.py",
+    "version": "1.0.0",
+    "files": {
+        "plugins": ["bossprobe.js"]
+    }
+}

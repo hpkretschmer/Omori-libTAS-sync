@@ -95,7 +95,7 @@ The libTAS fork (from commit [2f35cd90](https://github.com/hpkretschmer/libTAS/c
 - `rngtool.py search --seed 1 --from 2481 --where "v < 0.01"`: the next indices whose value matches a condition (any Python condition on the value `v` and its index `i`), and how many calls away they are,
 - `rngtool.py dump --seed 1 --from 2481 --count 100000 -o values.txt`: the values, one `index value` per line.
 
-`--seed` is the initial time of the movie. The sequence starts at index 0: OMORI calls `Math.random` once before the mod loads.
+`--seed` is the initial time of the movie. The sequence starts at index 0, and OMORI calls `Math.random` twice before the TAS Display loads, so the tracer's `#N` is rngtool's index N + 1.
 
 The RNG tracer reads the seed from the manifest, shows it next to the total and the next 5 values below, and checks every call against the prediction: if one differs, it shows `prediction wrong at #N`.
 
@@ -161,6 +161,17 @@ While a command is chosen, the action has not started, so it shows the outcome i
 The rolls are those of the game: magic reflection and counter attack (`BattleManager.invokeAction` of YEP_BattleEngineCore), hit, evasion and critical hit (`Game_Action.apply`), the damage (`Game_Action.makeDamageValue` with its variance), then one random number per state to add or remove and per debuff of the skill. The damage is computed by the game's own functions (so with emotions, elements, states and the damage steps of YEP_DamageCore), with `Math.random` returning the predicted values and a copy of the target's result. Damage formulas that change the game, e.g. `$gameVariables.setValue(...)`, are not run: their damage shows as `?`.
 
 After an action hits a target, it compares the forecast with the result, and shows a wrong forecast (`forecast was ..., result ...`). With the environment variable `BATTLE_LOG` set to a file path, each hit target is written to that file with the forecast and the result, and so is the forecast while commands are chosen.
+
+## Seeds for the BOSS fight
+
+[`tools/bossseed.py`](tools/bossseed.py) looks for initial times (seeds) with which the fight against BOSS in the Forest Playground ends in as few attacks as possible, without manipulating the random numbers in the game. BOSS does his body slam, which ends the fight, as soon as his HP is 15 or less, so the party has to deal 135 damage: 5 attacks need 4 critical hits (about 1 seed in 15 million), 6 attacks about 1 seed in 40000.
+
+- `bossseed.py predict --seed 927 --timeline ref1.log`: the fight with one seed, with each random number and what it decides (hits, critical hits, damage, BOSS's AI, the text boxes at 80% and 40% HP).
+- `bossseed.py search --timeline ref1.log --to 100000000`: tries the seeds in order (about 36000 per second with gcc, which it uses to compute the random numbers, much slower without) and keeps those with the fewest attacks in `bossseeds.txt`, with the frames they lose (see below), the number of critical hits, BOSS's actions and the damage of each attack. A new search continues where the last one stopped.
+
+The number of random numbers before the fight also depends on the seed: the encounter counter is rolled on each map transfer (and again when the steps run out), and a few random waits of BERLY on the Forest Playground are sometimes cut short. So a seed moves the start of the fight (seed 927: total 9244 instead of 9238). `--timeline` takes the log of [`tools/bossprobe`](tools/bossprobe), a mod that records these in a run of the movie up to the fight (zip `mod.json` and `bossprobe.js` into `www/mods`, enable it next to the TAS Display; it writes `bossprobe.log` into the game folder). `--total` is the RNG tracer's total when the fight starts in that run (default 9238). Make a new log when the movie changes before the fight.
+
+Seeds with the same number of attacks are sorted by the frames they lose: 17 per critical hit (the line "IT HIT RIGHT IN THE HEART!" in the battle log), 17 when BOSS attacks instead of doing nothing (one line more; 17 more if he crits), about 80 for his ATTACK TWICE (an estimate, marked), and one of BERLY's waits, 30 to 44 frames before the hide and seek game goes on (map 92, event 39, command 29; 41 with seed 1). These were measured with the battle log speed option 0. The fight does not end with the slam: BOSS gets 2 HP back, KOs everyone but OMORI, and the fight ends at the end of the next turn if OMORI's attack brings him to 1 HP or less. At 14 HP or less when the slam starts, OMORI's attack (15 to 21 damage) is always enough; the search puts seeds with BOSS at 15 HP after the others. Which random numbers OMORI's attack after the slam gets depends on when the "BODY SLAM!!" text is closed (its letter effects call `Math.random` 40 times per frame), so the tool does not predict it: wait a frame longer if it would be a critical hit (17 frames) or too little damage.
 
 ## Technical details
 
