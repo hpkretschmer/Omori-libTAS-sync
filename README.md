@@ -182,6 +182,15 @@ Some textboxes before the fight can be completed or closed a few frames later wi
 
 `bossseed.py search --timeline ref1.log --manips tools/bossmanips.txt` simulates the fight at every total that a combination of the free manips reaches, with the encounter counter and BERLY's waits after each choice, and saves the best for each seed with the manips to use (`bossseeds-manips.txt`, e.g. `hey-wait-a-sec+2 cmon-basil+4`: complete "Hey, wait a sec!" 1 frame later, "C'mon, BASIL!" 4 frames later). `--manip-frames 1` also uses the manips that lose 1 frame. With the free manips, about 1 seed in 300000 ends the fight in 5 attacks (1 in 15 million without), and about 1 in 20 million in the fastest way (4 critical hits, BOSS does nothing, BERLY waits 30 frames: 68 frames lost, e.g. 49864743).
 
+### Testing input variants with savestates
+[`tools/variants`](tools/variants) plays a movie once up to a frame, saves a state there, and then replays variants of the movie from it, each with some frames of the z/x mash cleared, so that testing a few frames of inputs takes seconds instead of replaying the whole movie. It is how the textbox manips were measured.
+
+- `variants.py sweep --save 28652 --end 28760 --from 28654 --to 28661 --max 12 > box.plan`: a plan that clears 1 to 12 consecutive frames starting at each frame from 28654 to 28661 (plan lines: `save FRAME`, `variant ID END FRAMES...`, `quit`).
+- `MOVIE=movie.ltm NW=/path/to/nw GAME=/path/to/omori NESTED=:5 runvariants.sh box.plan out`: runs libTAS with `variants.lua` (fast-forward, in a nested X server with `NESTED`). The RNG tracer of the TAS Display has to be enabled in the game: the script sets `RNG_TRACE_LOG`, and the Lua script writes the libTAS frame numbers into that log. A session that hangs is restarted, and the variants done are skipped. Savestates need libTAS with its file capability (as installed).
+- `variants.py report out --start 28655`: for each variant, how many frames later the next textbox (or the battle) starts than without changes, and the difference of the RNG tracer's total there.
+
+The movie file is not changed: libTAS writes inputs changed by a Lua script into the movie in memory, so the script sets z and x on every frame of a variant, to the movie's or cleared.
+
 ## Technical details
 
 The frame signal is a call to `fs.readlinkSync('/libtas/page_frame')`, which libTAS intercepts in its `readlink()` hook and answers with the inputs of the frame. At the end of each frame, the script calls `fs.accessSync()` on `/libtas/page_frame_end` or `/libtas/page_frame_end_nodraw`. This is documented in `src/library/PageFrame.h` of the libTAS fork, and the injection in `src/library/PageScript.h`.
