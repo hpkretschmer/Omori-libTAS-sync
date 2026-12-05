@@ -135,13 +135,13 @@ waits for route player 3/7  ev 58,3,6
 Shows at the bottom left of the screen which switches, variables and self switches changed, with the old and new value and the source of the change:
 
 ```
-now    V 1073 Watering_Decay   24 > 25    ev 21,3,150 > CE 31,31 > CE 422,21 Control Variables
--54f   S 1140 [BREAKTIME CHAT] off > on x3  ev 16,2,4 Control Switches
--54f   self 164,11,A           off > on   ev 11,2,2 Control Self Switch
--57f   V 10 Teleport X         10 > 35    ev 2,3,266 Script
+changes 3 frames ago
+V 1073 Watering_Decay   24 > 25    ev 21,3,150 > CE 31,31 > CE 422,21 Control Variables
+S 1140 [BREAKTIME CHAT] off > on   ev 16,2,4 Control Switches
+self 164,11,A           off > on   ev 11,2,2 Control Self Switch
 ```
 
-The changes of the current frame are marked `now`, followed by the latest earlier ones with how many frames ago they happened. A switch or variable that changed several times is shown once, with its latest change and the number of changes (`x3`). Sources are named as in the RNG tracer, followed by the event command (`Control Switches`, `Control Variables`, `Control Self Switch`, `Script`) or the function that changed the value. The values are also compared at the end of every frame, so changes that a plugin writes directly into the game's arrays are found too, with the source `?`.
+Only the changes of one frame are shown: the latest frame in which something changed. The first line says how many frames ago that was (`now` for the current frame); when something changes in a later frame, the list is replaced. Sources are named as in the RNG tracer, followed by the event command (`Control Switches`, `Control Variables`, `Control Self Switch`, `Script`) or the function that changed the value. The values are also compared at the end of every frame, so changes that a plugin writes directly into the game's arrays are found too, with the source `?`.
 
 With the environment variable `CHANGE_LOG` set to a file path, every change is written to that file. `CHANGE_IGNORE` hides switches and variables that change too often, e.g. `CHANGE_IGNORE=V12,S500` (they are still logged).
 

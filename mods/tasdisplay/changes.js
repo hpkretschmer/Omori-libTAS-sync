@@ -16,15 +16,13 @@
 // the name of the function, e.g. "Game_Party.gainItem". A change without a
 // source ("?") was written without setValue(), e.g. by a plugin.
 //
-// The changes of the current frame are shown first, marked "now", then the
-// latest earlier changes, with how many frames ago ("-12f"). A switch or
-// variable that changed several times shows once, with its latest change
-// and how many times it changed ("x37").
-//
-// Lines look like
-//   now    V 1073 Watering_Decay   24 > 25    ev 21,3,150 > CE 422,21 Control Variables
-//   -12f   S 1140 [BREAKTIME CHAT] off > on   ev 34,2,4 Control Switches
-//   -40f   self 124,34,A           off > on   ev 34,2,22 Control Self Switch
+// Only the changes of one frame are shown: the latest frame in which
+// something changed. The first line says how many frames ago that was
+// ("now" if in the current frame). Lines look like
+//   changes 12 frames ago
+//   V 1073 Watering_Decay   24 > 25    ev 21,3,150 > CE 422,21 Control Variables
+//   S 1140 [BREAKTIME CHAT] off > on   ev 34,2,4 Control Switches
+//   self 124,34,A           off > on   ev 34,2,22 Control Self Switch
 //
 // Environment variables:
 //   CHANGE_LOG      file to which every change is written
@@ -83,9 +81,10 @@
 
     var frameCount = 0;
 
-    /* Latest change of each switch, variable or self switch, by key ("S 25",
-     * "V 341", "self 124,5,A"): { key, name, from, to, source, frame, count } */
+    /* Changes of the latest frame in which something changed, by key
+     * ("S 25", "V 341", "self 124,5,A"): { key, name, from, to, source } */
     var changes = new Map();
+    var changesFrame = -1;
 
     /* Source of the changes made through setValue() since the last frame, by
      * key: the comparison of the values at the end of the frame finds the
@@ -138,11 +137,12 @@
 
     function addChange(key, name, from, to) {
         var source = pendingSources.get(key) || '?';
-        var change = changes.get(key);
-        var count = change ? change.count + 1 : 1;
-        /* The original value of a change that was undone in the same
-         * frame stays */
-        changes.set(key, { key: key, name: name, from: from, to: to, source: source, frame: frameCount, count: count });
+        /* The changes of an earlier frame make room for the new ones */
+        if (changesFrame !== frameCount) {
+            changes.clear();
+            changesFrame = frameCount;
+        }
+        changes.set(key, { key: key, name: name, from: from, to: to, source: source });
         log('update ' + frameCount + ' ' + key + (name ? ' ' + name : '') + ': ' + valueText(from) + ' > ' + valueText(to) + '  ' + source);
     }
 
@@ -234,20 +234,19 @@
         var list = Array.from(changes.values()).filter(function(change) {
             return !ignoredKey(change.key);
         });
-        list.sort(function(a, b) { return b.frame - a.frame; });
-        var lines = list.slice(0, MAX_LINES).map(function(change) {
-            var age = frameCount - change.frame;
-            var when = (age === 0) ? 'now' : '-' + age + 'f';
+        if (!list.length)
+            return [];
+        var age = frameCount - changesFrame;
+        var lines = ['changes ' + (age === 0 ? 'now' : age + ' frame' + (age === 1 ? '' : 's') + ' ago')];
+        list.slice(0, MAX_LINES).forEach(function(change) {
             var label = change.key + (change.name ? ' ' + change.name : '');
             if (label.length > 26)
                 label = label.substring(0, 25) + '~';
             var values = valueText(change.from) + ' > ' + valueText(change.to);
-            if (change.count > 1)
-                values += ' x' + change.count;
-            return pad(when, 7) + pad(label, 27) + pad(values, 14) + ' ' + change.source;
+            lines.push(pad(label, 27) + pad(values, 14) + ' ' + change.source);
         });
         if (list.length > MAX_LINES)
-            lines.push('+' + (list.length - MAX_LINES) + ' older changes');
+            lines.push('+' + (list.length - MAX_LINES) + ' more changes');
         return lines;
     }
 
