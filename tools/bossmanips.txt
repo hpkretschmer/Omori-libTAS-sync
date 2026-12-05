@@ -1,0 +1,53 @@
+# Textbox manips before the BOSS fight, for bossseed.py search --manips (the any% movie up to the
+# Forest Playground, measured 2026-12-05 with savestates in a run with seed 1).
+#
+# NAME  POSITION  @FRAME  DELTA:FRAMES[:CLEAR] ...
+#   POSITION: the RNG tracer's total when the textbox starts (in the reference run)
+#   FRAME: the libTAS frame on which the textbox starts in the reference run (seed 1); the completing
+#   press is on the frame before. Textboxes after BERLY's random wait (map 92, event 39, command 29:
+#   30-44 frames, 41 with seed 1) start (wait - 41) frames earlier or later with another seed.
+#   DELTA:FRAMES: Math.random calls more than with the fastest inputs (the reference), and the frames
+#   that this loses (at the next textbox, or the battle). Not delaying (0:0) is always an option.
+#   CLEAR: the frames of the z/x mash to clear from the completing press (delaying the completion).
+#
+# How: the textbox is completed by the press on the frame before it starts (the alternating z/x
+# mash shows all the text at once) and closed by the press 10 frames later. "complete N" means the
+# completing press N frames later (clearing N frames of the mash), "close N" the same for closing.
+#
+# Free (0 frames): textboxes with \com[2] (a 15-frame screen shake that the event waits for)
+# followed by a Wait or a move route, not by another message: complete 1-3 frames later: +2 (one
+# more letter sound), 4 frames: +4; close up to 4 frames later: no change; 5 frames later loses
+# time.
+hey-wait-a-sec     316  @11164  2:0:1 4:0:4                # map 89 event 5, "Hey, wait a sec!" (libTAS frame 11164)
+cmon-basil         418  @15346  2:0:1 4:0:4                # map 92 event 1, "C'mon, BASIL! Take a picture of me!" (15346)
+ten-hut-1           630  @19303  2:0:1 4:0:4                # map 92 event 38, BERLY "TEN-HUT!" (19303)
+ten-hut-2          2603  @24990  2:0:1 4:0:4                # map 92 event 39, BERLY "TEN-HUT!" (24990)
+hwehwe-1           2689  @27784  2:0:1 4:0:4                # map 92 event 39, BOSS "HWEHWEHWE!!" (27784)
+hwehwe-2           2707  @28147  2:0:1 4:0:4                # map 92 event 39, BOSS "HWEHWEHWE!!" (28147)
+# "AND YOU'RE NOT INVITED!!" (map 92 event 39, frame 28655): 21 shaking letters (\quake) call
+# Math.random 4 times each per frame until the battle, so completing it later means fewer calls:
+# complete 1-4 frames later: -82 -166 -250 -332, free (the shake holds the event). Closing it later
+# changes nothing while it is free (the letters shake until the battle, open or not): completing a
+# frames later and closing up to 13 - a frames later is free, and each frame lost after that adds
+# +84 (one more frame of shaking before the battle). With 1 frame lost: +84 (close late), +2 -82
+# -166 -248 (complete 1-4 frames later and close late), -328 (complete 5 frames later).
+not-invited        2733  @28655  -82:0:1 -166:0:2 -250:0:3 -332:0:4 84:1 2:1 -248:1 -328:1:5
+#
+# 1 frame lost: complete 1 frame later: +2 (textboxes followed by another message, or with more
+# text after \! than the shake covers: the next message comes after the window's close/open, which
+# starts at the close)
+aww-man             195  @8720   2:1:1                      # map 88 event 8, "Aww, man... What the heck, AUBREY!?" (8720)
+what-the-heck       237  @9706   2:1:1                      # map 88 event 4, "W-What the heck?" (9706)
+not-so-fast         591  @18431  2:1:1                      # map 92 event 38, "Not so fast!" (18431)
+where-am-i          704  @21965  2:1:1                      # map 92 event 40, "Huh!? Where am I?" (21965)
+wham                714  @22034  2:1:1                      # map 92 event 40, "Wham! And now here I am!" (22034)
+nose-goes           820  @23989  2:1:1                      # map 92 event 21, "Nose goes! BUN goes!" (23989)
+a-ha                828  @24069  2:1:1                      # map 92 event 36, "A-ha! We found you BUN and NOSE!" (24069)
+pwwwah             2576  @24458  2:1:1                      # map 92 event 39, "PWWWWWAHHHH!!" (24458)
+aaahhh             2625  @25499  2:1:1                      # map 92 event 39, "AAAHHHHH...!!!" (25499)
+not-playing-right  2723  @28297  2:1:1                      # map 92 event 39, "You're not even playing it right!" (28297)
+#
+# Not usable: "...And no peeking! Or else!" (20976: the player walks afterwards, a frame later
+# desyncs the movie), "AAAHHH...!!!" on event 17 (22210: 5 frames lost). Not measured yet:
+# "5... 4... 3... 2... 1... GO!" (21293: the \com[2] comes after the 1-second waits).
+

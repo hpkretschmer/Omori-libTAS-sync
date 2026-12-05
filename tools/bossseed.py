@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find seeds (initial times of the movie) for a fast fight against BOSS in the Forest
+r"""Find seeds (initial times of the movie) for a fast fight against BOSS in the Forest
 Playground (troop 547), without manipulating the random numbers in the game.
 
 The fight ends with BOSS's body slam (troop page 4) as soon as his HP is 15 or less
@@ -54,6 +54,17 @@ checks (the AI level check) and one for each "Random x%" line:
                       2 more calls, then ATTACK TWICE if the 6th value < 0.3,
                       2 more calls, then DO NOTHING
 followed by 2 calls for the target.
+
+Textbox manips (search --manips bossmanips.txt): some textboxes before the fight can be
+completed or closed a few frames later without losing time, because the event waits for
+something else anyway (e.g. the 15-frame screen shake of \com[2]). Each frame later changes the
+number of Math.random calls: +2 for a letter sound, or, in a textbox with shaking letters
+(\quake), about -84 per frame (4 calls per letter and frame until the next message starts). The
+manips file lists, per textbox, the reachable differences and the frames each loses (measured
+with savestates in a run of the movie). The search then simulates the fight at every total
+that some combination of the manips reaches (exactly, with the encounter counter and BERLY's
+waits after each choice), and keeps the best per seed, with the manips to use. --manip-frames N
+also uses the options that lose up to N frames each.
 
 Time: seeds with the same number of attacks are sorted by the frames they lose
 compared with the fastest fight of that many attacks: 17 per critical hit (its line
@@ -145,6 +156,7 @@ class Timeline:
         self.path = path
         self.events = []
         self.logged = []      # (kind, count) of the rolls in the log
+        self.roll_indices = []  # the tracer's index of each roll in the log
         rolls = 0
         pending = False       # a step since the last check without a running event
         self.setup = None     # position of BattleManager.setup of troop 547
@@ -184,6 +196,7 @@ class Timeline:
                 if len(f) >= 9 and f[8] != '0':
                     sys.exit('%s: the map has random encounters (%s), which are not simulated' % (path, line.strip()))
                 self.logged.append((f[2], int(f[4])))
+                self.roll_indices.append(int(f[1]))
                 rolls += 1
             elif f[0] == 'S':
                 self.events.append(('S', position, float(f[2])))
@@ -412,6 +425,274 @@ def predict(seed, total, offset, turns=10, timeline=None):
 
 
 #---------------------------------------------------------------------------------
+# Free manipulations in textboxes (--manips)
+#---------------------------------------------------------------------------------
+
+def load_manips(path):
+    """The manips file (see bossmanips.txt): lines "NAME POSITION DELTA:FRAMES ...", POSITION the RNG
+    tracer's total when the textbox starts in the reference run of the timeline, each option a number
+    of calls more (or less, negative) than the reference and the frames it loses. The reference (0:0) is
+    always an option. Returns [(name, position, [(delta, frames)])] in the order of the positions."""
+    out = []
+    for line in open(path):
+        line = line.split('#', 1)[0].strip()
+        if not line:
+            continue
+        f = line.split()
+        options = {(0, 0)}
+        frame = None
+        clears = {}
+        for o in f[2:]:
+            if o.startswith('@'):
+                frame = int(o[1:])
+                continue
+            parts = o.split(':')
+            options.add((int(parts[0]), int(parts[1])))
+            if len(parts) > 2:
+                clears[int(parts[0])] = int(parts[2])
+        MANIP_INFO[f[0]] = (frame, clears)
+        out.append((f[0], int(f[1]), sorted(options, key=lambda o: (o[1], o[0]))))
+    return sorted(out, key=lambda m: m[1])
+
+
+# name: (libTAS frame where the textbox starts in the reference run or None, {delta: frames of the
+# mash to clear from the completing press})
+MANIP_INFO = {}
+
+
+def manip_frames(timeline, manips, choices, wait, ref_wait):
+    """The frames of the mash to clear for the manip choices [(name, delta)], as text: from the
+    completing press, the frame before the textbox starts; the textboxes after BERLY's wait (map 92,
+    event 39, command 29) start (wait - ref_wait) frames earlier or later than in the reference run"""
+    import bisect
+    wait_position = [e[1] for e in timeline.events if e[0] == 'W'][0]
+    positions = dict((name, position) for name, position, _ in manips)
+    out = []
+    for name, delta in choices:
+        frame, clears = MANIP_INFO.get(name, (None, {}))
+        k = clears.get(delta)
+        if frame is None or k is None:
+            out.append('%s:see-file' % name)
+            continue
+        position = positions[name] - 2 * bisect.bisect_left(timeline.roll_indices, positions[name])
+        first = frame - 1 + ((wait - ref_wait) if position > wait_position and wait is not None else 0)
+        out.append(str(first) if k == 1 else '%d-%d' % (first, first + k - 1))
+    return ' '.join(out)
+
+
+def manip_events(timeline, manips, max_frames):
+    """The timeline's events with the manips as ('M', position, options, name), options with at most
+    max_frames frames lost each"""
+    import bisect
+    events = list(timeline.events)
+    keys = [e[1] if not isinstance(e[1], list) else e[1][0] for e in events]
+    for name, position, options in manips:
+        # the timeline's positions do not count the encounter rolls before
+        tl = position - 2 * bisect.bisect_left(timeline.roll_indices, position)
+        options = [o for o in options if o[1] <= max_frames]
+        k = bisect.bisect_right(keys, tl)
+        events.insert(k, ('M', tl, options, name))
+        keys.insert(k, tl)
+    return events
+
+
+def reachable(timeline, events, value):
+    """The fight's start totals that the manips can reach for a seed (its values value(index), the
+    tracer's index): {total: (frames lost, BERLY's wait, manip choices)}, the fewest frames lost
+    (manips, and BERLY's wait - 30) for each total"""
+    # state (shift, encounter count, steps of the map) -> (frames, wait, choices)
+    states = {(0, 0.0, 30): (0, None, ())}
+
+    def merge(new, key, val):
+        old = new.get(key)
+        if old is None or val[0] < old[0]:
+            new[key] = val
+
+    def roll(position, shift, steps):
+        index = position + shift
+        return math.floor(steps * value(index)) + math.floor(steps * value(index + 1)) + 1
+
+    for event in events:
+        kind = event[0]
+        new = {}
+        for (shift, count, steps), val in states.items():
+            if kind == 'T':
+                merge(new, (shift + 2, float(roll(event[1], shift, event[2])), event[2]), val)
+            elif kind == 'S':
+                merge(new, (shift, count - event[2], steps), val)
+            elif kind == 'X':
+                if count <= 0:
+                    merge(new, (shift + 2, float(roll(event[1], shift, steps)), steps), val)
+                else:
+                    merge(new, (shift, count, steps), val)
+            elif kind == 'H':
+                p = event[1]
+                w = 60 + math.floor(30 * value(p[0] + shift)) + math.floor(30 * value(p[1] + shift))
+                merge(new, (shift - (w >= 115), count, steps), val)
+            elif kind == 'W':
+                wait = 30 + math.floor(15 * value(event[1] + shift))
+                merge(new, (shift, count, steps), (val[0] + max(wait - WAIT_MIN, 0), wait, val[2]))
+            elif kind == 'L':
+                p = event[1]
+                w = 60 + math.floor(15 * value(p[1] + shift)) + math.floor(15 * value(p[3] + shift))
+                merge(new, (shift - (0 if w <= 84 else 1 if w == 85 else 2), count, steps), val)
+            elif kind == 'M':
+                for delta, frames in event[2]:
+                    choice = val[2] + (((event[3], delta),) if delta else ())
+                    merge(new, (shift + delta, count, steps), (val[0] + frames, val[1], choice))
+        states = new
+    out = {}
+    for (shift, count, steps), val in states.items():
+        total = shift - 2 * timeline.rolls
+        if total not in out or val[0] < out[total][0]:
+            out[total] = val
+    return out
+
+
+def manip_window(manips, max_frames):
+    """The lowest and highest change of the fight's total that the manips can reach (plus room for the
+    encounter rolls and BERLY's routes)"""
+    lo = sum(min(d for d, f in o if f <= max_frames) for _, _, o in manips)
+    hi = sum(max(d for d, f in o if f <= max_frames) for _, _, o in manips)
+    return lo - 12, hi + 12
+
+
+MANIP_STATE = None
+
+
+def init_manip_worker(path, manips_path, max_frames):
+    global MANIP_STATE
+    timeline = Timeline(path)
+    manips = load_manips(manips_path)
+    MANIP_STATE = (timeline, manip_events(timeline, manips, max_frames), manip_window(manips, max_frames))
+
+
+def manip_chunk(job):
+    """The seeds from `first` to `last`: for each with a fight of at most `keep` attacks at a total the
+    manips can reach, its best (attacks, BOSS at 15 HP, frames lost, ATTACK TWICE used, BERLY's wait,
+    seed, total, crits, manip choices)"""
+    import numpy as np
+    first, last, total, offset, turns, keep = job
+    timeline, events, (lo, hi) = MANIP_STATE
+    g = c_generate()
+    seeds = np.arange(first, last + 1, dtype=np.int64)
+    cap = 1 << 16
+    out = np.zeros(7 * cap, dtype=np.int32)
+    n = g.scan(seeds.ctypes.data, len(seeds), total + lo, total + hi, offset, turns, keep, out.ctypes.data, cap)
+    fights = {}
+    for row in out[:7 * n].reshape(-1, 7).tolist():
+        fights.setdefault(int(seeds[row[0]]), []).append(row[1:])
+    results = []
+    begin = min(e[1] if not isinstance(e[1], list) else e[1][0] for e in events)
+    end = timeline.setup + 400 + max(0, hi)
+    for seed, rows in fights.items():
+        vals = np.empty(end - begin, dtype=np.float64)
+        sd = np.array([seed], dtype=np.int64)
+        g(sd.ctypes.data, 1, begin + offset, end - begin, vals.ctypes.data)
+
+        def value(index):
+            return vals[index - begin]
+
+        reach = reachable(timeline, events, value)
+        best = None
+        for t, attacks, frames, hp, twice, crits in rows:
+            r = reach.get(t - total)
+            if r is None:
+                continue
+            key = (attacks, hp > SURE_HP, frames + r[0], bool(twice), r[1] or 0, seed, t, crits, r[2], frames)
+            if best is None or key[:3] < best[:3]:
+                best = key
+        if best:
+            results.append(best)
+    return len(seeds), last, results
+
+
+def search_manips(args):
+    import multiprocessing
+    manips = load_manips(args.manips)
+    lo, hi = manip_window(manips, args.manip_frames)
+    reference = Timeline(args.timeline)
+    _, ref_wait = fight_total(args.ref_seed, args.total, args.offset, reference)
+    print('%d textbox manips (up to %d frames lost each): fight totals %d to %d searched per seed'
+          % (len(manips), args.manip_frames, args.total + lo, args.total + hi))
+    save = args.save
+    found = {}
+    ranges = []
+    header = '# bossseed.py search --manips %s: total %d, offset %d, turns %d, timeline %s, manip frames %d' % (
+        os.path.basename(args.manips), args.total, args.offset, args.turns, os.path.basename(args.timeline),
+        args.manip_frames)
+    if os.path.exists(save):
+        for line in open(save):
+            if line.startswith('# bossseed.py search') and line.strip() != header:
+                sys.exit('%s was searched with other settings (%s): use --save with another file' % (save, line.strip()))
+            if line.startswith('# searched '):
+                ranges = [list(map(int, r.split('-'))) for r in line[11:].strip().split(', ') if r]
+            elif line.strip() and not line.startswith('#'):
+                f = line.split()
+                found[int(f[0])] = line.rstrip('\n')
+    start = args.start if args.start is not None else (ranges[-1][1] + 1 if ranges else 1)
+    print('searching seeds %d-%d' % (start, args.end), flush=True)
+
+    def line(r):
+        attacks, risky, lost, twice, wait, seed, t, crits, choices, frames = r
+        return '%d  %d  %s  %d  %d  %d  %d  %s  %s  clear: %s' % (
+            seed, attacks, 'hp15' if risky else 'ok', lost, t, wait, crits, boss_action(frames, crits, twice),
+            ' '.join('%s%+d' % c for c in choices) or '-',
+            manip_frames(reference, manips, choices, wait, ref_wait) or '-')
+
+    def boss_action(frames, crits, twice):
+        rest = frames - CRIT_FRAMES * crits
+        return 'twice' if twice else 'nothing' if rest == 0 else 'attack' if rest == BOSS_ATTACK_FRAMES else 'attack+crit'
+
+    def key(text):
+        f = text.split()
+        return (int(f[1]), f[2] != 'ok', int(f[3]))
+
+    def write():
+        rs = []
+        for a, b in sorted(ranges):
+            if rs and a <= rs[-1][1] + 1:
+                rs[-1][1] = max(rs[-1][1], b)
+            else:
+                rs.append([a, b])
+        ranges[:] = rs
+        lines = [header, '# searched ' + ', '.join('%d-%d' % tuple(r) for r in ranges),
+                 '# seed  attacks  hp(ok: <= %d at the slam)  lost  total  wait  crits  BOSS  manips (textbox+calls)  '
+                 'clear: the frames of the z/x mash to clear (libTAS frames of the movie, with this seed)' % SURE_HP]
+        lines += sorted(found.values(), key=key)
+        with open(save + '.tmp', 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        os.replace(save + '.tmp', save)
+
+    jobs = [(first, min(first + args.batch - 1, args.end), args.total, args.offset, args.turns, args.max_attacks)
+            for first in range(start, args.end + 1, args.batch)]
+    tried = 0
+    t0 = last_save = last_report = time.time()
+    try:
+        with multiprocessing.Pool(args.jobs, init_manip_worker, (args.timeline, args.manips, args.manip_frames)) as pool:
+            for count, last, results in pool.imap(manip_chunk, jobs):
+                for r in results:
+                    found[r[5]] = line(r)
+                    print('  seed %d: %d attacks, %d frames lost, %d crits, BOSS %s, total %d%s, manips %s' % (
+                        r[5], r[0], r[2], r[7], boss_action(r[9], r[7], r[3]), r[6], ', BOSS at 15 HP' if r[1] else '',
+                        ' '.join('%s%+d' % c for c in r[8]) or '-'), flush=True)
+                ranges.append([start, last])
+                tried += count
+                now = time.time()
+                if now - last_save > 60:
+                    write()
+                    last_save = now
+                if now - last_report > 60:
+                    print('  ... %d seeds tried (up to %d), %.0f seeds/s' % (tried, last, tried / (now - t0)),
+                          file=sys.stderr, flush=True)
+                    last_report = now
+    except KeyboardInterrupt:
+        print('interrupted')
+    write()
+    print('%d seeds tried in %.0f s; %s: %d seeds' % (tried, time.time() - t0, save, len(found)))
+
+
+#---------------------------------------------------------------------------------
 # Many seeds at once, with numpy
 #---------------------------------------------------------------------------------
 
@@ -512,6 +793,8 @@ class StreamNP:
 # numpy version is used without gcc
 C_SOURCE = r"""
 #include <stdint.h>
+#include <stdlib.h>
+#include <math.h>
 #define BLOCK 62
 #define MANTISSA ((1ULL << 52) - 1)
 #define CANONICAL_NAN 0x7FF8000000000000ULL
@@ -541,6 +824,87 @@ void generate(const int64_t *seeds, int n, int64_t start, int count, double *out
         }
     }
 }
+
+/* The fight (simulate_np for one start) on the values v[0..width-1] from the fight's start.
+   r[0..4]: attacks until the slam (0: not over after `turns` turns), frames lost, BOSS's HP at the
+   slam, ATTACK TWICE used, critical hits of the party */
+static const int P_BASE[4] = {18, 12, 18, 14};
+static const double P_CRIT[4] = {0.05, 0.07, 0.03, 0.05};
+#define AT(k) v[(c + (k)) < width ? (c + (k)) : width - 1]
+static void fight(const double *v, int width, int turns, int *r) {
+    int c = 4, hp = 150, attacks = 0, frames = 0, twice_used = 0, crits = 0;
+    int text120 = 0, text60 = 0;
+    for (int turn = 0; turn < turns; turn++) {
+        int low = hp <= 22;
+        int attack = !low && AT(3) < 0.3;
+        int twice = !low && !attack && AT(5) < 0.3;
+        c += low ? 3 : attack ? 6 : twice ? 8 : 10;
+        for (int p = 0; p < 4; p++) {
+            int crit = AT(4) < P_CRIT[p];
+            double value = crit ? P_BASE[p] * 1.5 + 1.5 : (double)P_BASE[p];
+            double amp = floor(value * 20 / 100);
+            double var = floor((amp + 1) * AT(5)) + floor((amp + 1) * AT(6)) - amp;
+            double d = floor(value + var + 0.5);
+            hp -= d > 0 ? (int)d : 0;
+            frames += crit ? 17 : 0;
+            crits += crit;
+            attacks++;
+            c += 7;
+            if (!text120 && hp <= 120) { text120 = 1; c += 7; }
+            if (!text60 && hp <= 60) { text60 = 1; c += 7; }
+            if (hp <= 15) {
+                r[0] = attacks; r[1] = frames; r[2] = hp; r[3] = twice_used; r[4] = crits;
+                return;
+            }
+        }
+        low = hp <= 22;
+        attack = !low && AT(3) < 0.3;
+        twice = !low && !attack && AT(5) < 0.3;
+        c += low ? 3 : attack ? 6 : twice ? 8 : 10;
+        if (attack) {
+            int hit1 = AT(2) >= 0.95 ? 3 : 7;
+            int crit1 = hit1 == 7 && AT(4) < 0.10;
+            frames += 17 + 17 * crit1;
+            c += hit1;
+        } else if (twice) {
+            int hit1 = AT(4) >= 0.95 ? 3 : 7;
+            int crit1 = hit1 == 7 && AT(6) < 0.10;
+            int hit2 = AT(2 + hit1 + 2) >= 0.95 ? 3 : 7;
+            int crit2 = hit2 == 7 && AT(2 + hit1 + 4) < 0.10;
+            frames += 80 + 17 * (crit1 + crit2);
+            twice_used = 1;
+            c += 2 + hit1 + hit2;
+        } else {
+            c += 4;
+        }
+    }
+    r[0] = 0; r[1] = frames; r[2] = hp; r[3] = twice_used; r[4] = crits;
+}
+
+/* For each seed, the fight at each start total T in [lo, hi] (values from rngtool's index T + 1 +
+   offset). Writes the starts whose fight ends within `keep` attacks to out[k*7..]: seed index, T,
+   attacks, frames, hp, twice, crits; returns the number written (at most max_out) */
+int scan(const int64_t *seeds, int n, int64_t lo, int64_t hi, int offset, int turns, int keep,
+         int *out, int max_out) {
+    int width = 40 + turns * 110;
+    int64_t start = lo + 1 + offset, count = hi - lo + width;
+    double *row = (double *)malloc(sizeof(double) * count);
+    int found = 0;
+    for (int i = 0; i < n; i++) {
+        generate(seeds + i, 1, start, (int)count, row);
+        for (int64_t t = lo; t <= hi; t++) {
+            int r[5];
+            fight(row + (t - lo), width, turns, r);
+            if (r[0] > 0 && r[0] <= keep && found < max_out) {
+                int *o = out + found * 7;
+                o[0] = i; o[1] = (int)t; o[2] = r[0]; o[3] = r[1]; o[4] = r[2]; o[5] = r[3]; o[6] = r[4];
+                found++;
+            }
+        }
+    }
+    free(row);
+    return found;
+}
 """
 
 _C_GENERATE = False
@@ -564,12 +928,17 @@ def c_generate():
                     src = os.path.join(tmp, 'xorshift.c')
                     with open(src, 'w') as f:
                         f.write(C_SOURCE)
-                    subprocess.run(['gcc', '-O2', '-shared', '-fPIC', '-o', lib + '.tmp', src], check=True,
+                    subprocess.run(['gcc', '-O2', '-shared', '-fPIC', '-o', lib + '.tmp', src, '-lm'], check=True,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     os.replace(lib + '.tmp', lib)
-            function = ctypes.CDLL(lib).generate
+            dll = ctypes.CDLL(lib)
+            function = dll.generate
             function.restype = None
             function.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int64, ctypes.c_int, ctypes.c_void_p]
+            dll.scan.restype = ctypes.c_int
+            dll.scan.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int64, ctypes.c_int64, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+            function.scan = dll.scan
             _C_GENERATE = function
         except Exception:
             _C_GENERATE = None
@@ -957,7 +1326,14 @@ def main():
             p.add_argument('--max-attacks', type=int, default=5,
                            help='also keep the seeds that need at most this many attacks (default 5)')
             p.add_argument('--max', type=int, default=20, help='maximum number of seeds listed (default 20)')
-            p.add_argument('--save', default='bossseeds.txt',
+            p.add_argument('--manips', metavar='FILE',
+                           help='textbox manips (see bossmanips.txt): search each seed at all the fight '
+                                'totals they reach (needs --timeline and gcc)')
+            p.add_argument('--ref-seed', type=int, default=1,
+                           help="the seed of the timeline's reference run (default 1), for the frames to clear")
+            p.add_argument('--manip-frames', type=int, default=0,
+                           help='use the manip options that lose at most this many frames each (default 0)')
+            p.add_argument('--save', default=None,
                            help='file that keeps the seeds searched and found (default bossseeds.txt); '
                                 'a search continues it')
     args = parser.parse_args()
@@ -980,7 +1356,14 @@ def main():
     elif args.command == 'search':
         if args.start is not None and args.start < 1:
             sys.exit('V8 ignores the seed 0')
-        search(args)
+        if args.manips:
+            if not args.timeline or not c_generate():
+                sys.exit('--manips needs --timeline and gcc')
+            args.save = args.save or 'bossseeds-manips.txt'
+            search_manips(args)
+        else:
+            args.save = args.save or 'bossseeds.txt'
+            search(args)
     else:
         # compare the fast simulation with predict()
         import numpy as np
