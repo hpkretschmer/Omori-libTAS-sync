@@ -152,11 +152,13 @@ Shows in battles, at the bottom left, what the random numbers will do to an acti
 While an action runs, from its start until its end, it shows for each target, in the order the game rolls them, the chances, the minimum and maximum damage with and without a critical hit, and the outcome at the index of the random number where its rolls start:
 
 ```
-OMORI ATTACK > DOWNLOAD WINDOW  hit 100%  crit 5%  dmg 17-25  crit 27-39
+OMORI ATTACK > DOWNLOAD WINDOW (HP 160/200)  hit 100%  crit 5%  dmg 17-25  crit 27-39
   #118  HIT 21
 ```
 
-While a command is chosen, the action has not started, so it shows the outcome if the action started at each of the next 10 random numbers, for each possible target: `from #118: 21 21 C33 M 24 ...`, with the damage of a hit, `C` for a critical hit, `M` for a miss, `E` for an evasion, `R` for a magic reflection and `X` for a counter attack. Enemy AI and the turn order may roll random numbers before the first action of the turn.
+The target shows its current and maximum HP. A SAD target loses part of the damage in JUICE instead of HP (`<Custom React Effect>` of the SAD states, with the final damage after the variance and critical hit): JUICE lost = min(floor(damage × rate), its JUICE), HP lost = damage − JUICE lost, with rate 0.3 for SAD, 0.5 for DEPRESSED and 1 for MISERABLE (all of it, while the JUICE lasts). The forecast then shows the target's JUICE and both parts of the damage (`HIT 14 +5 JUICE`, or `14+5J` while choosing a command), and the damage ranges as HP and JUICE (`dmg 14-18 +5-7J`). Other states that change the damage when hit (e.g. SECOND CHANCE, MINION BARRIER) are not predicted, and named in the line (`not predicted: ...`).
+
+While a command is chosen, the action has not started, so it shows the outcome if the action started at each of the next 10 random numbers, for each possible target: `from #118: 21 21 C33 M 24 ...`, with the damage of a hit (HP, `+5J` for JUICE), `C` for a critical hit, `M` for a miss, `E` for an evasion, `R` for a magic reflection and `X` for a counter attack. Enemy AI and the turn order may roll random numbers before the first action of the turn.
 
 The rolls are those of the game: magic reflection and counter attack (`BattleManager.invokeAction` of YEP_BattleEngineCore), hit, evasion and critical hit (`Game_Action.apply`), the damage (`Game_Action.makeDamageValue` with its variance), then one random number per state to add or remove and per debuff of the skill. The damage is computed by the game's own functions (so with emotions, elements, states and the damage steps of YEP_DamageCore), with `Math.random` returning the predicted values and a copy of the target's result. Damage formulas that change the game, e.g. `$gameVariables.setValue(...)`, are not run: their damage shows as `?`.
 

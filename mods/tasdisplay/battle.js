@@ -12,8 +12,13 @@
 //
 // While an action runs (from its start until its end), each line is the
 // outcome for one target, in the order the game rolls them, e.g.
-//     OMORI Attack > SPROUT MOLE  hit 95% eva 5% crit 5%
+//     OMORI Attack > SPROUT MOLE (HP 45/60)  hit 95% eva 5% crit 5%
 //       #132  HIT 19   dmg 17-21  crit 27-32
+// A SAD target loses part of the damage in JUICE instead of HP (30%,
+// DEPRESSED 50%, MISERABLE 100%, at most its JUICE, rounded down): then the
+// target shows its JUICE too, the outcome both parts, e.g. HIT 14 +5 JUICE
+// (19 damage), and so do the damage ranges (dmg 14-18 +5-7J). Other states
+// that change the damage (e.g. SECOND CHANCE) are named as "not predicted".
 // After the action hits a target, the forecast is compared with the result:
 // a wrong forecast is shown ("forecast was ..."), and written to the log.
 //
@@ -21,8 +26,9 @@
 // turn order roll random numbers first, so the forecast shows the outcome if
 // the action started at each of the next random numbers, from the next one:
 //       from #132: 19 C28 M 16 E 18 ...
-// with the damage of a hit, C for a critical hit, M for a miss, E for an
-// evasion, R for a magic reflection and X for a counter attack.
+// with the damage of a hit (HP, +NJ for N JUICE of a SAD target), C for a
+// critical hit, M for a miss, E for an evasion, R for a magic reflection
+// and X for a counter attack.
 //
 // The rolls are those of the game: magic reflection and counter attack
 // (BattleManager.invokeAction of YEP_BattleEngineCore), hit, evasion and
@@ -179,15 +185,67 @@
         }
     }
 
-    /* Minimum and maximum damage, as text */
+    /* Minimum and maximum damage, as text: the HP damage, and for a SAD
+     * target the JUICE lost (both grow with the damage, so the ends of the
+     * range come from the least and the most damage), e.g. "14-18 +5-7J" */
     function damageRange(action, target, critical) {
         var low = damageWith(action, target, critical, new FixedRolls(0));
         var high = damageWith(action, target, critical, new FixedRolls(1 - Math.pow(2, -52)));
         if (!low || !high)
             return '?';
-        var min = Math.min(low[0], high[0]);
-        var max = Math.max(low[0], high[0]);
-        return min === max ? String(min) : min + '-' + max;
+        var least = splitDamage(action, target, Math.min(low[0], high[0]));
+        var most = splitDamage(action, target, Math.max(low[0], high[0]));
+        function range(a, b) {
+            return a === b ? String(a) : a + '-' + b;
+        }
+        var text = range(least.hp, most.hp);
+        if (most.juice > 0)
+            text += ' +' + range(least.juice, most.juice) + 'J';
+        return text;
+    }
+
+    //-------------------------------------------------------------------------
+    // States that change the damage on the target
+    //-------------------------------------------------------------------------
+
+    /* SAD, DEPRESSED and MISERABLE (and states with the same code) move part
+     * of the HP damage to JUICE, in their <Custom React Effect> (YEP Buffs &
+     * States Core, run with the final damage, after variance and critical
+     * hit):
+     *     juice = min(floor(damage * rate), target's JUICE), HP damage - juice
+     * with rate 0.3 (SAD), 0.5 (DEPRESSED), 1 (MISERABLE). The rate is read
+     * from the state's note. */
+    var JUICE_EFFECT = /<Custom React Effect>[\s\S]*?Math\.floor\(\s*value\s*\*\s*([\d.]+)\s*\)[\s\S]*?gainMp\(\s*-\s*mpDmg\s*\)[\s\S]*?<\/Custom React Effect>/i;
+    var DAMAGE_EFFECT = /<Custom (React|Respond) Effect>/i;
+
+    function juiceRate(target) {
+        var rate = 0;
+        target.states().forEach(function(state) {
+            var m = JUICE_EFFECT.exec(state.note || '');
+            if (m)
+                rate = Math.max(rate, parseFloat(m[1]));
+        });
+        return rate;
+    }
+
+    /* Names of the target's states that change the damage in another way
+     * (not predicted), e.g. SECOND CHANCE, MINION BARRIER */
+    function otherDamageStates(target) {
+        return target.states().filter(function(state) {
+            var note = state.note || '';
+            return DAMAGE_EFFECT.test(note) && !JUICE_EFFECT.test(note);
+        }).map(function(state) {
+            return state.name;
+        });
+    }
+
+    /* The damage split into HP and JUICE: { hp, juice } */
+    function splitDamage(action, target, damage) {
+        var rate = juiceRate(target);
+        if (!rate || !(damage > 0) || !action.isHpEffect())
+            return { hp: damage, juice: 0 };
+        var juice = Math.min(Math.floor(damage * rate), target.mp);
+        return { hp: damage - juice, juice: juice };
     }
 
     //-------------------------------------------------------------------------
@@ -232,7 +290,9 @@
             result.critical = rolls.next() < action.itemCri(target);
             var damage = damageWith(action, target, result.critical, rolls);
             if (damage) {
-                result.damage = damage[0];
+                var split = splitDamage(action, target, damage[0]);
+                result.damage = split.hp;
+                result.juice = split.juice;
                 result.critical = damage[1];
             } else {
                 result.unknown = true;
@@ -252,10 +312,13 @@
             case 'evade': return 'EVADED';
         }
         var text = o.critical ? 'CRIT' : 'HIT';
-        if (o.damage !== null && o.damage !== undefined)
+        if (o.damage !== null && o.damage !== undefined) {
             text += ' ' + o.damage;
-        else if (o.unknown)
+            if (o.juice)
+                text += ' +' + o.juice + ' JUICE';
+        } else if (o.unknown) {
             text += ' ?';
+        }
         return text;
     }
 
@@ -268,6 +331,8 @@
             case 'evade': return 'E';
         }
         var damage = (o.damage !== null && o.damage !== undefined) ? String(o.damage) : (o.unknown ? '?' : 'hit');
+        if (o.juice)
+            damage += '+' + o.juice + 'J';
         return (o.critical ? 'C' : '') + damage;
     }
 
@@ -291,11 +356,27 @@
             parts.push('counter ' + percent(action.itemCnt(target)));
         if (action.itemMrf(target) > 0)
             parts.push('reflect ' + percent(action.itemMrf(target)));
+        var rate = juiceRate(target);
+        if (rate && action.item().damage.type > 0)
+            parts.push(Math.round(rate * 100) + '% of dmg to JUICE');
+        var others = otherDamageStates(target);
+        if (others.length)
+            parts.push('not predicted: ' + others.join(', '));
         return parts.join('  ');
     }
 
     function battlerName(battler) {
         return battler && battler.name ? battler.name() : '?';
+    }
+
+    /* The target with its HP (and JUICE when it takes part of the damage) */
+    function targetText(target) {
+        if (!target || target.hp === undefined)
+            return battlerName(target);
+        var text = battlerName(target) + ' (HP ' + target.hp + '/' + target.mhp;
+        if (juiceRate(target))
+            text += ', JUICE ' + target.mp + '/' + target.mmp;
+        return text + ')';
     }
 
     function actionTitle(action) {
@@ -367,8 +448,10 @@
             return { kind: 'miss' };
         if (result.evaded)
             return { kind: 'evade' };
+        var known = forecast.damage !== null && forecast.damage !== undefined;
         return { kind: 'hit', critical: !!result.critical,
-                 damage: forecast.damage !== null && forecast.damage !== undefined ? result.hpDamage : null };
+                 damage: known ? result.hpDamage : null,
+                 juice: known && result.mpDamage > 0 ? result.mpDamage : 0 };
     }
 
     function checkForecast(action, target, forecast, index) {
@@ -376,7 +459,8 @@
         var forecastText = outcomeText(forecast);
         var actualText = actual ? outcomeText(actual) : '-';
         var wrong = actual && (actual.kind !== forecast.kind || !!actual.critical !== !!forecast.critical ||
-            (actual.damage !== null && actual.damage !== undefined && actual.damage !== forecast.damage));
+            (actual.damage !== null && actual.damage !== undefined &&
+             (actual.damage !== forecast.damage || (actual.juice || 0) !== (forecast.juice || 0))));
         log('#' + index + ' ' + actionTitle(action) + ' > ' + battlerName(target) + ': forecast ' +
             forecastText + ', result ' + actualText + (wrong ? '  WRONG' : ''));
         if (wrong) {
@@ -397,7 +481,7 @@
         running.targets.forEach(function(target) {
             var index = rolls.index;
             var o = outcome(action, target, rolls);
-            lines.push(actionTitle(action) + ' > ' + battlerName(target) + '  ' + statsText(action, target));
+            lines.push(actionTitle(action) + ' > ' + targetText(target) + '  ' + statsText(action, target));
             lines.push('  #' + index + '  ' + outcomeText(o));
         });
         return lines;
@@ -426,7 +510,7 @@
         var lines = [];
         var index = rng.nextIndex();
         targets.forEach(function(target) {
-            lines.push(actionTitle(action) + ' > ' + battlerName(target) + '  ' + statsText(action, target));
+            lines.push(actionTitle(action) + ' > ' + targetText(target) + '  ' + statsText(action, target));
             var outcomes = [];
             for (var k = 0; k < OFFSETS; k++)
                 outcomes.push(shortText(outcome(action, target, new Rolls(index + k))));
