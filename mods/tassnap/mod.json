@@ -1,0 +1,16 @@
+{
+    "id": "tassnap",
+    "name": "TAS Snap",
+    "description": "In-game savestates for TASing: saves the game state (with the RNG position) at each map transfer, and starts the game from such a state instead of the title screen. Also logs a fingerprint of the game state per frame, to check that a run from a state plays like the full movie.",
+    "version": "1.0.0",
+    "files": {
+        "plugins": [
+            "tassnap.js"
+        ],
+        "text": [],
+        "data": [],
+        "maps": [],
+        "assets": [],
+        "exec": []
+    }
+}

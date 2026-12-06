@@ -193,6 +193,38 @@ Some textboxes before the fight can be completed or closed a few frames later wi
 
 The movie file is not changed: libTAS writes inputs changed by a Lua script into the movie in memory, so the script sets z and x on every frame of a variant, to the movie's or cleared.
 
+## In-game savestates (TAS Snap)
+libTAS savestates only live as long as the game process, so working on a part of the TAS late in the game means replaying the movie up to it each time. The TAS Snap mod ([`mods/tassnap`](mods/tassnap)) saves the game's own state at each map transfer of the TAS, and a short test movie starts the game from such a state instead: it boots, goes straight to the map of the transfer and plays on from there like the full movie. When the test movie is done, [`tools/tassnap.py`](tools/tassnap.py) copies its inputs into the full movie, at the right frames.
+
+A snapshot is taken when the map scene of a transfer is created: the old map is gone, the transfer itself is still to do. It holds the save contents (as a save file has them, including the running event that made the transfer), the number of Math.random calls so far, `Graphics.frameCount`, the input state, `$gameTemp`, `$gameMessage`, the music, and which images and sounds the game has cached. Loading it restores all that (and calls Math.random until the count matches, with the same seed: the test movie keeps the full movie's settings), and the map scene then does the transfer itself as in the full movie: the map's events are set up from the map data, the fade, autorun and parallel events start, and the running event goes on. While recording, the mod changes nothing in the game.
+
+Setup: zip `mod.json` and `tassnap.js` into `www/mods/tassnap.zip`, enable "TAS Snap" next to the TAS Display, and create `tassnap/config.json` in the game folder (next to `www`):
+
+```json
+{
+  "record": "full",
+  "trace": "full.trace",
+  "load": "full/0006-f34414-m92-m95.snap.gz"
+}
+```
+
+- Play the full movie once: the mod writes a snapshot per transfer into `tassnap/full` (`NNNN-fF-mA-mB.snap.gz`: transfer NNNN at frame F, from map A to map B; `tassnap.py list tassnap/full` lists them) and a trace (one line per frame with a fingerprint of the state: RNG count, player, events, running events, switches, variables, ...) into `full.trace`.
+- `tassnap.py make movie.ltm tassnap/full/0006-f34414-m92-m95.snap.gz test.ltm --config tassnap` writes the test movie: while the game boots, Scroll Lock on every other frame (that tells the mod to load the snapshot of `"load"`, which `--config` sets; without it, the game starts normally, so the config can stay as it is for the full movie), then from frame 21 the full movie's inputs from frame 34414 on. Frame 21 + i of the test movie is frame 34414 + i of the full movie.
+- Play and edit `test.ltm` in libTAS like any movie (libTAS savestates work in it as usual). A test run records into `tassnap/test` and traces into `tassnap/test.trace` (`"test_record"`, `"test_trace"` in the config).
+- `tassnap.py compare tassnap/full.trace tassnap/test.trace` checks that the test run plays like the full movie (it aligns the traces at the load and prints the first frames where a field differs). Do this once for a snapshot before relying on it.
+- `tassnap.py splice movie.ltm test.ltm out.ltm --full tassnap/full --test tassnap/test --test-trace tassnap/test.trace --to 8` writes the full movie with the test movie's inputs from the snapshot's transfer up to transfer 8, and the full movie's inputs from its transfer 8 on (it warns if the RNG differs there between the two). With `--rest` instead of `--to`, the full movie goes on right after the test movie's last frame (for edits that change nothing in the timing); with neither, the test movie's inputs replace the rest.
+
+Environment variables override the config: `TASSNAP_DIR` (instead of `<game>/tassnap`), `TASSNAP_RECORD`, `TASSNAP_TRACE`, and `TASSNAP_LOAD` (load this snapshot, also without Scroll Lock).
+
+Checked: from the transfer to the Lost Forest map 95 (frame 34414 of an any% movie), a test movie played 2984 frames exactly like the full movie (every frame's fingerprint the same: RNG count, player, events, running events, switches, variables), through the random walkers, the first tutorial mole fight and up to the second; from the first transfer into OMORI's room (frame 4923), 1078 frames. The caches matter: without them, the test movie's first battle ran 1 frame late (the attack animations had to be loaded, which the full movie had cached since the BOSS fight).
+
+Limits:
+- Snapshots are only taken at map transfers (not in battles or menus). A test movie starts at one and can go on as far as needed.
+- Images of atlases are not put back into the image cache; the game makes them again from their atlas without loading anything.
+- Recording and test runs need the same mods (the RNG count is the RNG tracer's when the TAS Display is enabled, otherwise the mod's own: snapshots of one don't load in the other).
+- A snapshot belongs to a version of the mod; after an update, record the full movie again.
+- Compare a snapshot's test run with the full movie once before relying on it: if something is not restored, `compare` shows the first frame and field that differ.
+
 ## Technical details
 
 The frame signal is a call to `fs.readlinkSync('/libtas/page_frame')`, which libTAS intercepts in its `readlink()` hook and answers with the inputs of the frame. At the end of each frame, the script calls `fs.accessSync()` on `/libtas/page_frame_end` or `/libtas/page_frame_end_nodraw`. This is documented in `src/library/PageFrame.h` of the libTAS fork, and the injection in `src/library/PageScript.h`.

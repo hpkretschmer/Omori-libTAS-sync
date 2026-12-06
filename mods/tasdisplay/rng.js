@@ -222,6 +222,21 @@
         },
         status: function() {
             return prediction ? '' : (predictionMessage || 'waiting for the first call');
+        },
+        /* Calls Math.random `count` times, logged as one entry with the
+         * source `source` (the TAS Snap mod catches up with the RNG of an
+         * in-game savestate this way). This one calls Math.random. */
+        advance: function(count, source) {
+            if (count <= 0)
+                return;
+            var first = total + 1;
+            for (var i = 0; i < count; i++) {
+                var value = originalRandom();
+                total++;
+                checkPrediction(total, value);
+            }
+            addCalls(source, count);
+            frameCallLines.push('  #' + first + '-#' + total + ' ' + source + ' (' + count + ' calls)');
         }
     };
 
