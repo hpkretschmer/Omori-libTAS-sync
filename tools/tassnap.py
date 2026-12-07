@@ -102,6 +102,44 @@ def write_movie(path, files, lines, rerecords=None):
 # Snapshots and traces
 # ---------------------------------------------------------------------------------------------------
 
+def read_markers(files):
+    """{frame: text} of the input editor markers (editor.ini, [markers])"""
+    text = files.get('editor.ini', b'').decode()
+    m = re.search(r'^\[markers\]\n(.*?)(?=^\[|\Z)', text, re.M | re.S)
+    if not m:
+        return {}
+    values = {}
+    for line in m.group(1).splitlines():
+        k = re.match(r'^(\d+)\\(frame|text)=(.*)$', line)
+        if k:
+            v = k.group(3)
+            if v.startswith('"') and v.endswith('"'):
+                v = v[1:-1].replace('\\"', '"').replace('\\\\', '\\')
+            values.setdefault(int(k.group(1)), {})[k.group(2)] = v
+    return {int(v['frame']): v.get('text', '') for v in values.values() if 'frame' in v}
+
+
+def write_markers(files, markers):
+    """Puts the markers {frame: text} into editor.ini (replacing its [markers] section)"""
+    files = dict(files)
+    text = files.get('editor.ini', b'').decode()
+    lines = ['[markers]']
+    for i, frame in enumerate(sorted(markers), 1):
+        t = markers[frame]
+        if re.search(r'[,;=#"\\]|^\s|\s$', t):
+            t = '"' + t.replace('\\', '\\\\').replace('"', '\\"') + '"'
+        lines += ['%d\\frame=%d' % (i, frame), '%d\\text=%s' % (i, t)]
+    lines.append('size=%d' % len(markers))
+    section = '\n'.join(lines) + '\n'
+    if re.search(r'^\[markers\]$', text, re.M):
+        text = re.sub(r'^\[markers\]\n.*?(?=^\[|\Z)', lambda m: section + ('\n' if m.end() < len(text) else ''),
+                      text, count=1, flags=re.M | re.S)
+    else:
+        text = text.rstrip('\n') + ('\n\n' if text.strip() else '') + section
+    files['editor.ini'] = text.encode()
+    return files
+
+
 def read_snapshot(path):
     with gzip.open(path, 'rt') as f:
         return json.load(f)
@@ -168,6 +206,9 @@ def cmd_make(args):
     out = [MARKER if f % 2 == 0 else EMPTY for f in range(anchor)] + lines[start:]
     if args.length is not None:
         out = out[:anchor + args.length]
+    # the input editor markers of the full movie from the start frame on, at their frames in the test movie
+    markers = {m - start + anchor: t for m, t in read_markers(files).items() if start <= m < start + len(out) - anchor}
+    files = write_markers(files, markers)
     write_movie(args.out, files, out)
     if args.config:
         path = os.path.join(args.config, 'config.json')
@@ -187,7 +228,8 @@ def cmd_make(args):
 
 def cmd_splice(args):
     files, full = read_movie(args.full)
-    _, test = read_movie(args.test)
+    test_files, test = read_movie(args.test)
+    full_markers, test_markers = read_markers(files), read_markers(test_files)
     g, f, seq = loaded_anchor(args.test_trace)
     full_index = read_index(args.full_folder)
     if full_index.get(seq, {}).get('frame') != f:
@@ -207,17 +249,24 @@ def cmd_splice(args):
                   'rest of the full movie may play differently' % (args.to, b['rng'], a['rng']))
         F2, G2 = a['frame'] + args.offset, b['frame'] + args.offset
         out = full[:F] + test[G:G2] + full[F2:]
+        markers = {m: t for m, t in full_markers.items() if m < F}
+        markers.update({m - G + F: t for m, t in test_markers.items() if G <= m < G2})
+        markers.update({m - F2 + F + G2 - G: t for m, t in full_markers.items() if m >= F2})
         print('%s: full movie 0-%d, test movie %d-%d (as %d-%d), full movie from %d (as %d); %+d frames'
               % (args.out, F - 1, G, G2 - 1, F, F + G2 - G - 1, F2, F + G2 - G, (G2 - G) - (F2 - F)))
     elif args.rest:
         n = len(test) - G
         out = full[:F] + test[G:] + full[F + n:]
+        markers = {m: t for m, t in full_markers.items() if m < F or m >= F + n}
+        markers.update({m - G + F: t for m, t in test_markers.items() if m >= G})
         print('%s: full movie 0-%d, test movie %d-%d (as %d-%d), full movie from %d (same frames)'
               % (args.out, F - 1, G, len(test) - 1, F, F + n - 1, F + n))
     else:
         out = full[:F] + test[G:]
+        markers = {m: t for m, t in full_markers.items() if m < F}
+        markers.update({m - G + F: t for m, t in test_markers.items() if m >= G})
         print('%s: full movie 0-%d, test movie from %d (as %d on)' % (args.out, F - 1, G, F))
-    write_movie(args.out, files, out)
+    write_movie(args.out, write_markers(files, markers), out)
 
 
 def cmd_compare(args):
