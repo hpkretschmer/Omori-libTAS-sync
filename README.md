@@ -25,7 +25,7 @@ See [SETUP.md](SETUP.md) for the complete setup. In short:
 
 ## Installation
 
-In libTAS (File → Executable Options), set the environment variables `LIBTAS_PAGE_FRAMES` = `1`, `LIBTAS_CASE_INSENSITIVE` = `1` and `LIBTAS_CHROMIUM_ARGS` = `--single-process --in-process-gpu --no-sandbox --no-zygote --disable-gpu --run-all-compositor-stages-before-draw`, and give NW.js only the game folder and the Steam key as arguments: `/path/to/omori --6bdb2e585882fbd48826ef9cffd4c511`. libTAS adds the Chromium options of `LIBTAS_CHROMIUM_ARGS` to the game's manifest. This needs the libTAS fork from commit [41b6eec2](https://github.com/hpkretschmer/libTAS/commit/41b6eec2) or later, which also makes the game exit properly after Stop. Nothing has to be added to the game.
+In libTAS (File → Executable Options), set the environment variables `LIBTAS_PAGE_FRAMES` = `1`, `LIBTAS_CASE_INSENSITIVE` = `1` and `LIBTAS_CHROMIUM_ARGS` = `--single-process --in-process-gpu --no-sandbox --no-zygote --disable-gpu`, and give NW.js only the game folder and the Steam key as arguments: `/path/to/omori --6bdb2e585882fbd48826ef9cffd4c511`. libTAS adds the Chromium options of `LIBTAS_CHROMIUM_ARGS` to the game's manifest. This needs the libTAS fork from commit [41b6eec2](https://github.com/hpkretschmer/libTAS/commit/41b6eec2) or later, which also makes the game exit properly after Stop. Nothing has to be added to the game.
 
 OMORI 1.0.6 and later decrypt their plugins with the Steam key, and take all the arguments as the key: with any other argument (e.g. Chromium options from an earlier version of this guide), they show a black screen. They also need the current Steam stub (`linux/greenworks.js`), which reports Steam as available, and the normal NW.js build, not the SDK.
 

@@ -40,7 +40,7 @@ Example paths below: game copy in `~/Games/ventil-tas`, NW.js in `~/Games/nwjs/n
 
    - **Game executable:** `/home/you/Games/nwjs/nwjs-v0.29.0-linux-x64/nw`
    - **Command-line options:** `/home/you/Games/ventil-tas --user-data-dir=/home/you/Games/ventil-tas-data/nw-profile`
-   - **Environment variables:** `LIBTAS_PAGE_FRAMES` = `1`, `LIBTAS_CASE_INSENSITIVE` = `1`, `LIBTAS_CHROMIUM_ARGS` = `--single-process --in-process-gpu --no-sandbox --no-zygote --disable-gpu --run-all-compositor-stages-before-draw`, `DBUS_SESSION_BUS_ADDRESS` = `unix:path=/nonexistent`, `DBUS_SYSTEM_BUS_ADDRESS` = `unix:path=/nonexistent`
+   - **Environment variables:** `LIBTAS_PAGE_FRAMES` = `1`, `LIBTAS_CASE_INSENSITIVE` = `1`, `LIBTAS_CHROMIUM_ARGS` = `--single-process --in-process-gpu --no-sandbox --no-zygote --disable-gpu`, `DBUS_SESSION_BUS_ADDRESS` = `unix:path=/nonexistent`, `DBUS_SYSTEM_BUS_ADDRESS` = `unix:path=/nonexistent`
    - Runtime and savestate settings as in SETUP.md.
 
    OMORI uses the same `nw`, so libTAS shares its configuration between the two games: switch the command-line options and `LOCALAPPDATA` when switching games.

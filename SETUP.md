@@ -111,7 +111,7 @@ File → Executable Options:
   - `LOCALAPPDATA` = `/home/you/Games/omori-tas-data`
   - `LIBTAS_PAGE_FRAMES` = `1`: libTAS only ends a frame when the script signals one.
   - `LIBTAS_CASE_INSENSITIVE` = `1`: libTAS finds files ignoring case (see step 7).
-  - `LIBTAS_CHROMIUM_ARGS` = `--single-process --in-process-gpu --no-sandbox --no-zygote --disable-gpu --run-all-compositor-stages-before-draw`: Chromium options, which libTAS adds to the `chromium-args` of the game's manifest, so that they are not on the command line. libTAS needs the whole game in one process without sandbox and without GPU process, and each frame drawn completely before it is shown. `--disable-gpu` makes OMORI draw without WebGL, the tested configuration.
+  - `LIBTAS_CHROMIUM_ARGS` = `--single-process --in-process-gpu --no-sandbox --no-zygote --disable-gpu`: Chromium options, which libTAS adds to the `chromium-args` of the game's manifest, so that they are not on the command line. libTAS needs the whole game in one process without sandbox and without GPU process. Don't add `--run-all-compositor-stages-before-draw`: with it, the game often hangs for good while a map loads (e.g. right after loading a TAS Snap snapshot), with "Page frame still not presented" and "We detected some softlocks" warnings. `--disable-gpu` makes OMORI draw without WebGL, the tested configuration.
 
 Settings → Runtime:
 

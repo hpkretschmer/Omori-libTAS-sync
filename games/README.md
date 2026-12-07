@@ -100,7 +100,7 @@ Start from the OMORI configuration ([SETUP.md](../SETUP.md) step 8) and drop wha
 - **Environment variables:**
   - `LIBTAS_PAGE_FRAMES` = `1`
   - `LIBTAS_CASE_INSENSITIVE` = `1` (if the case check found anything)
-  - `LIBTAS_CHROMIUM_ARGS` = `--single-process --in-process-gpu --no-sandbox --no-zygote --disable-gpu --run-all-compositor-stages-before-draw`
+  - `LIBTAS_CHROMIUM_ARGS` = `--single-process --in-process-gpu --no-sandbox --no-zygote --disable-gpu`
   - `DBUS_SESSION_BUS_ADDRESS` and `DBUS_SYSTEM_BUS_ADDRESS` = `unix:path=/nonexistent`: Chromium otherwise talks to the session's power manager, and aborts after loading a savestate when the connection no longer matches.
 - **Runtime settings:** as in SETUP.md (Prevent writing to disk off, incremental savestates with "Skip unmapped pages", Fast-forward mode "Skipping all rendering").
 
