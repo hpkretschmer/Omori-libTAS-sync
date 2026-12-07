@@ -1,0 +1,7 @@
+{
+  "id": "walkprobe",
+  "name": "Walk probe",
+  "description": "Test: log the random walkers of map 95, the camera, player steps and encounter checks",
+  "version": "1.0.0",
+  "files": { "plugins": ["walkprobe.js"] }
+}
