@@ -119,10 +119,12 @@ static int frame(const Timeline *t, State *st, int n, int post, int inserted) {
 
 /* Advances st to the next battle frame (returns the troop, st->i = S) or the end (returns 0). manips sorted
  * by pos. */
-int run_to_battle(const Timeline *t, const double *values, long first, long len, State *st,
-                  const Manip *m, int nm) {
+/* as run_to_battle, but stops before timeline position `stop` (not processed); manips before st->pos keep
+ * their overrides (inserts are done when their position is reached) */
+int run_manips_until(const Timeline *t, const double *values, long first, long len, State *st,
+                     const Manip *m, int nm, int stop) {
     V = values; VFIRST = first; VLEN = len;
-    while (st->pos < t->n) {
+    while (st->pos < t->n && st->pos < stop) {
         int n = st->pos;
         for (int a = 0; a < nm; a++) {
             if (m[a].pos != n) continue;
@@ -142,6 +144,11 @@ int run_to_battle(const Timeline *t, const double *values, long first, long len,
         if (r) return r;
     }
     return 0;
+}
+
+int run_to_battle(const Timeline *t, const double *values, long first, long len, State *st,
+                  const Manip *m, int nm) {
+    return run_manips_until(t, values, first, len, st, m, nm, t->n);
 }
 
 /* ---------------- the fights (as molesim.angry/happy/sad) ---------------- */
@@ -169,6 +176,9 @@ static void victory_(Fight *f, long S, long end, int den) {
     f->tofu = val(end + 1) * den < 1;
 }
 
+static int HAPPY_GUARD = 0;
+void set_happy_guard(int g) { HAPPY_GUARD = g; }
+
 /* tabs: 541 OMORI, KEL, AUBREY; 542 OMORI, KEL, AUBREY; 543 OMORI (SAD), AUBREY (ANGRY), HERO (ANGRY) */
 int fight(const double *values, long first, long len, const Tab *tabs, int troop, long S, int L, Fight *f) {
     V = values; VFIRST = first; VLEN = len;
@@ -189,6 +199,16 @@ int fight(const double *values, long first, long len, const Tab *tabs, int troop
         }
         if (hp > 0) return 0;
         victory_(f, S, i + 7, 5);
+    } else if (troop == 542 && HAPPY_GUARD) {
+        /* KEL guards first (6 calls), then OMORI and AUBREY attack */
+        long O = S + 52 + L + 6, i = O;
+        f->omori = (int)O;
+        int o = attack_(&tabs[3], i, &c); hp -= o; f->dmg[0] = o; f->crit[0] = c;
+        i += 7;
+        int a = attack_(&tabs[5], i, &c); hp -= a; f->dmg[1] = a; f->crit[1] = c;
+        f->actions = 2;
+        if (hp > 0) return 0;
+        victory_(f, S, i + 7, 3);
     } else if (troop == 542) {
         long O = S + 52 + L, i = O;
         f->omori = (int)O;

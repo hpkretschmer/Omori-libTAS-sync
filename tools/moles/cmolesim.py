@@ -45,11 +45,22 @@ class Fight(C.Structure):
                 ('omori', C.c_int), ('dmg', C.c_int * 3), ('crit', C.c_int * 3)]
 
 
+LIB.run_manips_until.restype = C.c_int
+LIB.run_manips_until.argtypes = [C.POINTER(CTimeline), C.POINTER(C.c_double), C.c_long, C.c_long, C.POINTER(State),
+                                 C.POINTER(CManip), C.c_int, C.c_int]
 LIB.run_until.restype = C.c_int
 LIB.run_until.argtypes = [C.POINTER(CTimeline), C.POINTER(C.c_double), C.c_long, C.c_long, C.POINTER(State), C.c_int]
 LIB.fight.restype = C.c_int
 LIB.fight.argtypes = [C.POINTER(C.c_double), C.c_long, C.c_long, C.POINTER(Tab), C.c_int, C.c_long, C.c_int,
                       C.POINTER(Fight)]
+LIB.set_happy_guard.argtypes = [C.c_int]
+
+
+def set_happy(mode):
+    LIB.set_happy_guard(1 if mode == 'guard' else 0)
+    ms.set_happy(mode)
+
+
 TABS = [('541', 'OMORI', 'now'), ('541', 'KEL', 'now'), ('541', 'AUBREY', 'now'),
         ('542', 'OMORI', 'now'), ('542', 'KEL', 'now'), ('542', 'AUBREY', 'now'),
         ('543', 'OMORI', 'now'), ('543', 'AUBREY', 'ANGRY'), ('543', 'HERO', 'ANGRY')]
@@ -118,20 +129,20 @@ class CStepper:
         C.pointer(s)[0] = st
         return s
 
+    _one = {}      # (pos, ins, id(pattern)) -> (CManip, keep-alive arrays): one per manip option, shared
+
     def cmanips(self, manips):
-        key = tuple((m[0], m[1], id(m[2])) for m in manips)
-        c = self.mcache.get(key)
-        if c is None:
-            ms_ = sorted(manips, key=lambda m: m[0])
-            arrs = []
-            items = []
-            for pos, ins, pat, ref in ms_:
+        """the C array of a combination (built per call: caching every combination took ~1 GB per worker)"""
+        items = []
+        for pos, ins, pat, ref in sorted(manips, key=lambda m: m[0]):
+            k = (pos, ins, id(pat), id(ref))
+            c = CStepper._one.get(k)
+            if c is None:
                 pa = arr(C.c_int, pat or [0]); ra = arr(C.c_int, ref or [0])
-                arrs += [pa, ra]
-                items.append(CManip(pos, ins, pa, len(pat), ra, len(ref)))
-            c = ((CManip * max(1, len(items)))(*items), len(items), arrs, ms_)
-            self.mcache[key] = c
-        return c
+                c = (CManip(pos, ins, pa, len(pat), ra, len(ref)), pa, ra, pat, ref)
+                CStepper._one[k] = c
+            items.append(c[0])
+        return (CManip * max(1, len(items)))(*items), len(items), None, None
 
     def run_to_battle(self, st, manips=()):
         marr, nm, _, _ = self.cmanips(manips) if manips else (None, 0, None, None)
@@ -139,12 +150,21 @@ class CStepper:
                               marr, nm)
         return (r, st.i) if r else None
 
+    def run_manips_until(self, st, manips, stop):
+        """advances st with manips (inserts at their positions from st.pos on, overrides of earlier ones too) up to
+        timeline position stop (not processed); returns a battle (troop, S) if one came first"""
+        marr, nm, _, _ = self.cmanips(manips) if manips else (None, 0, None, None)
+        r = LIB.run_manips_until(C.byref(self.ctl.t), self.vals, self.first, len(self.vals), C.byref(st), marr, nm, stop)
+        return (r, st.i) if r else None
+
     def run_until(self, st, stop):
         """advances st without manips to timeline position stop; returns a battle (troop, S) if one came first"""
         r = LIB.run_until(C.byref(self.ctl.t), self.vals, self.first, len(self.vals), C.byref(st), stop)
         return (r, st.i) if r else None
 
-    def battle(self, st, troop, S, L):
+    def battle(self, st, troop, S, L, happy=None):
+        if happy is not None:
+            LIB.set_happy_guard(1 if happy == 'guard' else 0)
         f = Fight()
         if not LIB.fight(self.vals, self.first, len(self.vals), self.ctl.tabs, troop, S, L, C.byref(f)):
             return {'ok': False}

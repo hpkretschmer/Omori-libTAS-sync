@@ -27,7 +27,7 @@ class Pass:
 
 
 class Timeline:
-    def __init__(self, path=os.path.join(HERE, 'base.tl.json')):
+    def __init__(self, path=os.path.join(HERE, 'ref2.tl.json')):
         t = json.load(open(path))
         self.arrival_idx = t['arrival_idx']
         self.P = Pass(t['passability'])
@@ -162,7 +162,29 @@ def sad(T, v, S, L, mp=21):
     return r
 
 
+GUARD_CALLS = 6     # KEL's GUARD (measured 2026-12-13): invokeAction 2, apply 2 (hit, evasion), add state 1, resetStateCounts 1
+
+
+def happy_guard(T, v, S, L):
+    """KEL guards (acts first, 6 calls), OMORI and AUBREY attack; both must hit for 42 (only with two crits)"""
+    G = S + 52 + L
+    O = G + GUARD_CALLS
+    hp = 42
+    o, oc = attack(T, 542, 'OMORI', 'now', v, O); hp -= o
+    i = O + 7
+    a, ac = attack(T, 542, 'AUBREY', 'now', v, i); hp -= a
+    if hp > 0:
+        return dict(ok=False, why='alive after OMORI + AUBREY', omori=O, dmg=[o, a])
+    r = victory(S, i + 7, v, 3)
+    r.update(ok=True, omori=O, attacks=2, crits=oc + ac, dmg=[o, a], crit=[oc, ac])
+    return r
+
+
 FIGHTS = {541: angry, 542: happy, 543: sad}
+
+
+def set_happy(mode):
+    FIGHTS[542] = happy_guard if mode == 'guard' else happy
 
 
 def run(tl, v, arrival, letters_=None, extra=None, stop_at=None, trace=None):

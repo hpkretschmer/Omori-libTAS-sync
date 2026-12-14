@@ -12,7 +12,7 @@ movie needs one; --tofu any allows others).
 Time loss (frames) = Boss loss + manip frames + 17 per critical hit in the mole fights + 140 for HERO's action
 (4-action Sad); a 2-attack Angry fight saves 140. Output sorted by time loss.
 """
-import argparse, json, math, os, sys, time
+import argparse, glob, json, math, os, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import molesim as ms
@@ -20,8 +20,10 @@ import cmolesim as cm
 CTL = None
 import seeds as sd
 
-CRIT = 17          # battle log line "IT HIT RIGHT IN THE HEART!" (measured in the Boss fight)
-ACTION = 140       # one attack action in the mole fights (estimate from movie-v3: AUBREY -> HERO 157 incl. a crit)
+CRIT = 17          # crit line: measured in the Boss fight and in the Angry fight (2026-12-08)
+ACTION = 148      # one attack action in the mole fights: measured 2026-12-08 (Angry, AUBREY skipped: victory 148 frames earlier)
+GUARD_SAVE = 41    # Happy Mole with KEL guarding (OMORI + AUBREY attack) vs the 3-attack fight: measured 2026-12-13
+                   # (mole's 2nd action to AUBREY's attack 400 frames vs 441, both with an OMORI crit)
 PROBE_OFFSET = 18  # probe frame = movie frame - 18 in the snapshot movie
 
 # stages: map points (movie frames of base-snap.ltm) before each fight, then the fight's tutorial box points
@@ -56,23 +58,281 @@ def battle_shifts(points):
     return best
 
 
+_COMBOS = {}
+
+
 def map_combos(points, opts, maxn):
-    """manip combinations for a map stage: (cost, names, manips for the stepper), cheapest first"""
+    k = (tuple(points), maxn)
+    if k not in _COMBOS:
+        _COMBOS[k] = _map_combos(points, opts, maxn)
+    return _COMBOS[k]
+
+
+def _map_combos(points, opts, maxn):
+    """manip combinations for a map stage (at most maxn manips, at different points): (cost, names, manips for the
+    stepper), cheapest first"""
+    import itertools
     single = [(P, o) for P in points for o in opts.get(P, []) if o['pos'] is not None]
-    out = [(0, (), [])]
+    by_point = {}
     for P, o in single:
-        out.append((o['cost'], ('%d:%s' % (P, o['name']),), [(o['pos'], o['ins'], o['pattern'], o['ref'])]))
-    if maxn >= 2:
-        for a in range(len(single)):
-            for b in range(a + 1, len(single)):
-                (P1, o1), (P2, o2) = single[a], single[b]
-                if P1 == P2:
-                    continue
-                out.append((o1['cost'] + o2['cost'], ('%d:%s' % (P1, o1['name']), '%d:%s' % (P2, o2['name'])),
-                            [(o1['pos'], o1['ins'], o1['pattern'], o1['ref']),
-                             (o2['pos'], o2['ins'], o2['pattern'], o2['ref'])]))
+        by_point.setdefault(P, []).append(o)
+    out = [(0, (), [])]
+    for n in range(1, maxn + 1):
+        for pts in itertools.combinations(sorted(by_point), n):
+            for os_ in itertools.product(*(by_point[P] for P in pts)):
+                out.append((sum(o['cost'] for o in os_), tuple('%d:%s' % (P, o['name']) for P, o in zip(pts, os_)),
+                            [(o['pos'], o['ins'], o['pattern'], o['ref']) for o in os_]))
     out.sort(key=lambda x: x[0])
     return out
+
+
+def map_stage_dfs(st0, st, troop, points, opts, maxn, loss, mans, fights, args, viable, skey, new, on_leaf=None,
+                  count_only=False):
+    """all manip combinations of a map stage (at most maxn, at different points, total loss <= max_loss) from state
+    st, depth first over the points in timeline order: the state is advanced from point to point once and shared by
+    every combination with the same earlier manips (prefix sharing); each combination is simulated alone only from
+    its last manip to the battle. Adds the viable end states to `new` (cheapest per state). Returns the number of
+    simulations to the battle."""
+    plist = []
+    for P in points:
+        os_ = [o for o in opts.get(P, []) if o['pos'] is not None]
+        if os_:
+            plist.append((P, os_[0]['pos'], sorted([(o['cost'], o['name'], (o['pos'], o['ins'], o['pattern'], o['ref']))
+                                                   for o in os_], key=lambda x: x[0])))
+    plist.sort(key=lambda x: x[1])
+    count = [0]
+
+    def leaf(s, chosen, cost, names):
+        x = st0.copy(s)
+        r = st0.run_to_battle(x, chosen)
+        count[0] += 1
+        if not r or r[0] != troop:
+            return
+        if on_leaf is not None:
+            on_leaf(x, r, len(chosen), cost, names)
+            return
+        if not viable(troop, r[1]):
+            return
+        key = skey(x)
+        cand = (loss + cost, mans + names, fights, x, r)
+        if key not in new or cand[0] < new[key][0]:
+            new[key] = cand
+
+    memo = {}
+
+    def dfs(s, i0, chosen, cost, names):
+        # memo: a node with the same state, the same manips still taking effect (inserts to come or overrides of
+        # the letter calls ahead) and as many manips used has the same subtree; skip it unless cheaper now
+        if args.memo:
+            pos = s.pos
+            active = tuple((m[0], m[1], id(m[2])) for m in chosen if m[0] + len(m[3]) > pos or m[0] >= pos)
+            key = (bytes(s), active, len(chosen))
+            if key in memo and memo[key] <= cost:
+                return
+            memo[key] = cost
+        leaf(s, chosen, cost, names)
+        if len(chosen) >= maxn:
+            return
+        cur = st0.copy(s)
+        for j in range(i0, len(plist)):
+            P, pos, olist = plist[j]
+            if cur.pos > pos:
+                continue
+            if st0.run_manips_until(cur, chosen, pos):
+                return                      # the battle comes before this point
+            for oc, oname, om in olist:
+                if loss + cost + oc > args.max_loss:
+                    break
+                dfs(cur, j + 1, chosen + [om], cost + oc, names + ('%d:%s' % (P, oname),))
+
+    if loss <= args.max_loss:
+        dfs(st, 0, [], 0, ())
+    return count[0]
+
+
+# ------------------------------------------------------------------------------------------------------------
+# --happy both (2026-12-13 evening, user's rules): 2-attack Angry, Happy with KEL guarding (baseline) or 3 attacks
+# (+HAPPY_ATTACK), 3-action Sad, any number of TOFU (+TOFU_EXTRA each beyond the first). Manips: up to --max-map
+# per stage; for 3-attack Happy routes at most --hs-budget map manips before Happy and Sad together (guard routes:
+# the stage limits). Streaming over the stages (no state lists after the Angry fight): memory stays small.
+# ------------------------------------------------------------------------------------------------------------
+LAST_STAT = {}
+HAPPY_ATTACK = 56  # user 2026-12-14: a 3-attack Happy fight loses 56 frames against KEL guarding (was 39: crit counted twice)
+TOFU_EXTRA = 33    # user 2026-12-13: each TOFU beyond the first
+
+
+def points_of(troop):
+    return [p for k, t, p in STAGES if k == 'map' and t == troop][0]
+
+
+def search_both(row, tl, opts, battle_opts, args, results, v, A, cost92, names92, rolls92, good3, angry_only=False,
+                angry_items=None):
+    """angry_only: returns (simulations, the post-Angry states as picklable items); angry_items: continues from
+    such items (the Angry stage is skipped)"""
+    seed = row['seed']
+    st0 = cm.CStepper(tl, v, CTL)
+    skey = lambda x: bytes(x)
+    n = [0]
+    scratch = st0.start(A)
+    shifts = {t: sorted(battle_shifts(battle_opts[t]).items()) for t in (541, 542, 543)}
+    fcache = {}
+    maxmap = [int(x) for x in str(args.max_map).split(',')]
+
+    def fight(troop, S, extra, mode=None):
+        k = (troop, S, extra, mode)
+        r = fcache.get(k)
+        if r is None:
+            r = st0.battle(scratch, troop, S, ms.LETTERS[troop] + extra, happy=mode)
+            if r['ok']:
+                if troop == 541 and r['attacks'] != 2: r = {'ok': False}
+                if troop == 543 and r.get('turns') != 3: r = {'ok': False}
+            fcache[k] = r
+        return r
+
+    vcache = {}
+
+    def viable(troop, S, modes=(None,)):
+        k = (troop, S, modes)
+        if k not in vcache:
+            vcache[k] = any(fight(troop, S, e, m)['ok'] for e, _ in shifts[troop] for m in modes)
+        return vcache[k]
+
+    def tofu_loss(fights):
+        return TOFU_EXTRA * max(0, sum(f['tofu'] for f in fights) - 1)
+
+    # ---- Angry: map stage (cheapest state per key) and the fight
+    angry = {}
+    new = {}
+    if angry_items is not None:
+        new = {}
+    else:
+        st = st0.start(A)
+        n[0] += map_stage_dfs(st0, st, 541, points_of(541), opts, maxmap[0], row['lost'] + cost92, (), (), args,
+                              lambda t, S: viable(541, S), skey, new)
+    for loss, mans, fights, s, (tr, S) in new.values():
+        for extra, (cost, names) in shifts[541]:
+            res = fight(541, S, extra)
+            if not res['ok']:
+                continue
+            res = dict(res, troop=541)
+            l2 = loss + cost + CRIT * res['crits'] - ACTION
+            if l2 > args.max_loss:
+                continue
+            s2 = st0.copy(s); s2.i = S + res['block']
+            key = (skey(s2), res['tofu'])
+            if key not in angry or l2 < angry[key][0]:
+                angry[key] = (l2, mans + names, (res,), s2)
+    del new
+
+    # ---- Sad: prefilter (a viable start within the stage's reach), map stage, the fight -> results
+    stat = dict(happy_leaves=0, sad_entries=0, sad_keys=set(), sad_pass=0, sad_sims=0)
+
+    sad_seen = {}
+
+    def sad_stage(x2, loss, mans, fights, cap):
+        stat['sad_entries'] += 1
+        key = (bytes(x2), cap, sum(f['tofu'] for f in fights))
+        if key in sad_seen and sad_seen[key] <= loss:
+            return            # the same state (same manip budget, TOFU so far) was searched at no higher loss
+        sad_seen[key] = loss
+        stat['sad_keys'].add(key[0])
+        s = st0.copy(x2)
+        r0 = st0.run_to_battle(s, [])
+        n[0] += 1
+        if not r0 or r0[0] != 543:
+            return
+        S0 = r0[1]
+        if not any(viable(543, X) for X in range(S0 - args.sad_window[0], S0 + args.sad_window[1] + 1)):
+            return
+        stat['sad_pass'] += 1
+
+        def sad_leaf(x, r, nch, cost, names):
+            S = r[1]
+            for extra, (c2, nm2) in shifts[543]:
+                res = fight(543, S, extra)
+                if not res['ok']:
+                    continue
+                res = dict(res, troop=543)
+                fs = fights + (res,)
+                l3 = loss + cost + c2 + CRIT * res['crits'] + tofu_loss(fs)
+                if l3 > args.max_loss:
+                    continue
+                results.append(dict(seed=seed, loss=l3, boss_lost=row['lost'], boss_manips=row['boss_manips'],
+                                    arrival=A, rolls92=rolls92, manips=names92 + mans + names + nm2,
+                                    tofu=sum(f['tofu'] for f in fs), scheme='both', crit=CRIT, action=ACTION,
+                                    happy_attack=HAPPY_ATTACK, tofu_extra=TOFU_EXTRA,
+                                    fights=[dict(troop=f['troop'], dmg=f['dmg'], crit=f['crit'], mode=f.get('mode'),
+                                                 turns=f.get('turns', f.get('attacks')), tofu=f['tofu'], omori=f['omori'])
+                                            for f in fs]))
+                if len(results) > 4 * args.keep:          # keep the cheapest only
+                    results.sort(key=lambda r: r['loss']); del results[args.keep:]
+        k = map_stage_dfs(st0, x2, 543, points_of(543), opts, cap, loss, mans, fights, args, None, skey, None,
+                          on_leaf=sad_leaf)
+        n[0] += k; stat['sad_sims'] += k
+
+    if angry_only:
+        return n[0], [(l1, mans1, fights1, bytes(s1)) for l1, mans1, fights1, s1 in sorted(angry.values(), key=lambda a: a[0])]
+    if angry_items is not None:
+        angry = {k: (l1, mans1, fights1, cm.State.from_buffer_copy(b)) for k, (l1, mans1, fights1, b) in enumerate(angry_items)}
+
+    # ---- Happy: per Angry state; guard routes up to maxmap[1] manips (only if a guard kill is within reach),
+    # 3-attack routes up to hs_budget manips here and hs_budget - (these) before Sad
+    for l1, mans1, fights1, s1 in sorted(angry.values(), key=lambda a: a[0]):
+        s = st0.copy(s1)
+        r0 = st0.run_to_battle(s, [])
+        n[0] += 1
+        if not r0 or r0[0] != 542:
+            continue
+        S0 = r0[1]
+        guard_ok = any(viable(542, X, ('guard',)) for X in range(S0 - args.happy_window[0], S0 + args.happy_window[1] + 1))
+        hmax = maxmap[1] if guard_ok else min(maxmap[1], args.hs_budget)
+
+        def happy_leaf(x, r, nch, cost, names, l1=l1, mans1=mans1, fights1=fights1):
+            stat['happy_leaves'] += 1
+            if os.environ.get('MOLESTATS') and stat['happy_leaves'] % 200 == 0:
+                print('    ... happy leaves %d, sad entries %d (%d distinct), pass %d, sad sims %d' % (
+                    stat['happy_leaves'], stat['sad_entries'], len(stat['sad_keys']), stat['sad_pass'], stat['sad_sims']),
+                    file=sys.stderr, flush=True)
+            S = r[1]
+            for mode in ('guard', 'attack'):
+                if mode == 'attack' and nch > args.hs_budget:
+                    continue
+                for extra, (c2, nm2) in shifts[542]:
+                    res = fight(542, S, extra, mode)
+                    if not res['ok']:
+                        continue
+                    res = dict(res, troop=542, mode=mode)
+                    l2 = l1 + cost + c2 + CRIT * res['crits'] + (HAPPY_ATTACK if mode == 'attack' else 0)
+                    if l2 > args.max_loss:
+                        continue
+                    x2 = st0.copy(x); x2.i = S + res['block']
+                    cap = maxmap[2] if mode == 'guard' else min(maxmap[2], args.hs_budget - nch)
+                    sad_stage(x2, l2, mans1 + names + nm2, fights1 + (res,), cap)
+        k = map_stage_dfs(st0, s1, 542, points_of(542), opts, hmax, l1, mans1, fights1, args, None, skey, None,
+                          on_leaf=happy_leaf)
+        n[0] += k             # (not n[0] += f(): the Sad stage adds to n[0] during the call)
+        LAST_STAT['sad_pass'] = stat['sad_pass']
+        if os.environ.get('MOLESTATS'):
+            print('  angry state: happy leaves %d, sad entries %d (%d distinct), pass %d, sad sims %d, sims %d' % (
+                stat['happy_leaves'], stat['sad_entries'], len(stat['sad_keys']), stat['sad_pass'], stat['sad_sims'],
+                n[0]), file=sys.stderr, flush=True)
+    return n[0]
+
+
+def rescore(r):
+    """a stored result with the current CRIT and ACTION (results without them used 17 and 140)"""
+    if r.get('scheme') == 'both':
+        # results stored with another HAPPY_ATTACK (39 until 2026-12-14): rescore their 3-attack Happy fight
+        if r['fights'][1].get('mode') == 'attack' and r.get('happy_attack', 39) != HAPPY_ATTACK:
+            r['loss'] += HAPPY_ATTACK - r.get('happy_attack', 39)
+            r['happy_attack'] = HAPPY_ATTACK
+        return r
+    f = r['fights']
+    n = sum(x['turns'] == 2 for x in f[:1]) * -1 + sum(x['turns'] == 4 for x in f[2:])
+    crits = sum(sum(x['crit']) for x in f)
+    r['loss'] += (ACTION - r.get('action', 140)) * n + (CRIT - r.get('crit', 17)) * crits
+    r['action'], r['crit'] = ACTION, CRIT
+    return r
 
 
 def fight_loss(r):
@@ -81,7 +341,12 @@ def fight_loss(r):
         loss -= ACTION
     if r['troop'] == 543 and r['turns'] == 4:
         loss += ACTION
+    if r['troop'] == 542 and HAPPY == 'guard':
+        loss -= GUARD_SAVE
     return loss
+
+
+HAPPY = 'attack'
 
 
 def arrival_options(row, v, args):
@@ -123,6 +388,8 @@ def plan_seed(row, tl, args):
 def run_job(job, tl, opts, battle_opts, args, results):
     row, A, cost92, names92, rolls92, good3 = job
     v = sd.Values(row['seed'], row['total'] - 10, 40000)
+    if args.happy == 'both':
+        return search_both(row, tl, opts, battle_opts, args, results, v, A, cost92, names92, rolls92, good3)
     return search_arrival(row, tl, opts, battle_opts, args, results, v, A, cost92, names92, rolls92, good3)
 
 
@@ -134,10 +401,33 @@ def search_arrival(row, tl, opts, battle_opts, args, results, v, A, cost92, name
     n = 0
     # states: (loss, manips, fights, stepper state); after a map stage also the battle (troop, S) reached
     states = [(base_loss, (), (), st0.start(A))]
+    # can a fight starting at S succeed (with any tutorial box shift, the stage filters)? Map stage states whose
+    # battle cannot are dropped at once (memory: millions of states otherwise)
+    scratch = st0.start(A)
+    shifts_of = {t: sorted(battle_shifts(battle_opts[t])) for t in (541, 542, 543)}
+    viable_cache = {}
+
+    def viable(troop, S):
+        k = (troop, S)
+        if k not in viable_cache:
+            ok = False
+            for extra in shifts_of[troop]:
+                res = st0.battle(scratch, troop, S, ms.LETTERS[troop] + extra)
+                if not res['ok']:
+                    continue
+                if troop == 541 and args.angry2 and res['attacks'] != 2:
+                    continue
+                if troop == 543 and args.sad3 and res.get('turns') != 3:
+                    continue
+                ok = True
+                break
+            viable_cache[k] = ok
+        return viable_cache[k]
     for kind, troop, points in STAGES:
         new = {}
         if kind == 'map':
-            combos = map_combos(points, opts, int(str(args.max_map).split(',')[troop - 541]))
+            maxn = int(str(args.max_map).split(',')[troop - 541])
+            combos = map_combos(points, opts, maxn) if (args.engine != 'c' or args.no_prefix) else []
             for loss, mans, fights, st in states:
                 if troop == 543 and good3 is not None:
                     # the Sad fight's start varies by -50..+77 calls with the manips (measured on 7 seeds,
@@ -151,6 +441,19 @@ def search_arrival(row, tl, opts, battle_opts, args, results, v, A, cost92, name
                     hi = r0[1] + 41 + ms.LETTERS[543] + args.window[1] + 30
                     if not any(lo <= X <= hi for X in good3):
                         continue
+                if troop == 542 and HAPPY == 'guard' and args.happy_window:
+                    # the Happy start moves by -80..+165 calls with the map manips (reach542.py: all 678,590
+                    # combinations of 11 states of 11 seeds); a guard kill needs a viable start in that window
+                    s = st0.copy(st)
+                    r0 = st0.run_to_battle(s, [])
+                    n += 1
+                    if not r0 or r0[0] != 542:
+                        continue
+                    if not any(viable(542, X) for X in range(r0[1] - args.happy_window[0], r0[1] + args.happy_window[1] + 1)):
+                        continue
+                if args.engine == 'c' and not args.no_prefix:
+                    n += map_stage_dfs(st0, st, troop, points, opts, maxn, loss, mans, fights, args, viable, skey, new)
+                    continue
                 # the state at each manip position without manips (the frames before a combination's first
                 # manip are the same for all of them)
                 cache = {}
@@ -168,6 +471,8 @@ def search_arrival(row, tl, opts, battle_opts, args, results, v, A, cost92, name
                     n += 1
                     if not r or r[0] != troop:
                         continue
+                    if not viable(troop, r[1]):
+                        continue
                     key = skey(s)
                     cand = (loss + cost, mans + names, fights, s, r)
                     if key not in new or cand[0] < new[key][0]:
@@ -183,6 +488,10 @@ def search_arrival(row, tl, opts, battle_opts, args, results, v, A, cost92, name
                     if not res['ok']:
                         continue
                     res['troop'] = tr
+                    if tr == 541 and args.angry2 and res['attacks'] != 2:
+                        continue
+                    if args.tofu in ('one', 'max1') and sum(f['tofu'] for f in fights) + res['tofu'] > 1:
+                        continue
                     l2 = loss + cost + fight_loss(res)
                     if l2 > args.max_loss:
                         continue
@@ -192,16 +501,20 @@ def search_arrival(row, tl, opts, battle_opts, args, results, v, A, cost92, name
                     if key not in new or cand[0] < new[key][0]:
                         new[key] = cand
         states = sorted(new.values(), key=lambda c: c[0])[:args.beam]
+        if os.environ.get('MOLESTATS'):
+            print('  stage %s %d: %d states, %d simulations so far' % (kind, troop, len(states), n), file=sys.stderr, flush=True)
         if not states:
             return n
     for loss, mans, fights, st in states:
         tofu = sum(f['tofu'] for f in fights)
         if args.tofu == 'one' and tofu != 1:
             continue
+        if args.tofu == 'max1' and tofu > 1:
+            continue
         if args.sad3 and fights[2].get('turns') != 3:
             continue
         results.append(dict(seed=seed, loss=loss, boss_lost=row['lost'], boss_manips=row['boss_manips'],
-                            arrival=A, rolls92=rolls92, manips=names92 + mans, tofu=tofu,
+                            arrival=A, rolls92=rolls92, manips=names92 + mans, tofu=tofu, action=ACTION, crit=CRIT, happy=HAPPY,
                             fights=[dict(troop=f['troop'], dmg=f['dmg'], crit=f['crit'],
                                          turns=f.get('turns', f.get('attacks')), tofu=f['tofu'], omori=f['omori'])
                                     for f in fights]))
@@ -214,6 +527,26 @@ _W = None
 def _plan(row):
     tl, opts, battle_opts, args = _W
     return plan_seed(row, tl, args)
+
+
+def _angry(job):
+    tl, opts, battle_opts, args = _W
+    row, A, cost92, names92, rolls92, good3 = job
+    v = sd.Values(row['seed'], row['total'] - 10, 40000)
+    n, items = search_both(row, tl, opts, battle_opts, args, [], v, A, cost92, names92, rolls92, good3, angry_only=True)
+    return job, n, items
+
+
+def _hs(sub):
+    tl, opts, battle_opts, args = _W
+    job, items = sub
+    row, A, cost92, names92, rolls92, good3 = job
+    v = sd.Values(row['seed'], row['total'] - 10, 40000)
+    res = []
+    LAST_STAT['sad_pass'] = 0
+    n = search_both(row, tl, opts, battle_opts, args, res, v, A, cost92, names92, rolls92, good3, angry_items=items)
+    res.sort(key=lambda r: r['loss'])
+    return job, n, res[:args.keep], LAST_STAT.get('sad_pass', 0)
 
 
 def _work(job):
@@ -229,11 +562,14 @@ def main():
     ap.add_argument('--seeds', default='bossseeds-manips.txt', help='bossseed.py search --manips file')
     ap.add_argument('--timeline', default=os.path.join(HERE, 'base.tl.json'))
     ap.add_argument('--manips', default=os.path.join(HERE, 'manips.json'))
-    ap.add_argument('--max-map', default='1,1,1', help='manips per map stage before Angry, Happy, Sad (each 1 or 2)')
+    ap.add_argument('--max-map', default='1,1,1', help='manips per map stage before Angry, Happy, Sad (each 1-3)')
     ap.add_argument('--max-loss', type=int, default=400)
-    ap.add_argument('--tofu', choices=('one', 'any'), default='one')
+    ap.add_argument('--tofu', choices=('one', 'max1', 'any'), default='one', help='TOFU drops from the three moles: exactly one, 0 or 1, any')
     ap.add_argument('--sad3', action='store_true', help='only record 3-action Sad Mole fights (skips states whose '
                     'Sad fight cannot reach a good position, see --window)')
+    ap.add_argument('--angry2', action='store_true', help='only 2-attack Angry fights (OMORI + KEL)')
+    ap.add_argument('--happy', choices=('attack', 'guard', 'both'), default='attack', help='Happy Mole: 3 attacks (old) or '
+                    'KEL guards and OMORI + AUBREY attack (needs two crits)')
     ap.add_argument('--post-boss', help='post-Boss box manips (json from post92.py); default none')
     ap.add_argument('--max-post-boss', type=int, default=60, help='frames for post-Boss manips in all')
     ap.add_argument('--reach', default='400,500', help='3-action search: calls below/above arrival+627 that the Sad '
@@ -243,11 +579,30 @@ def main():
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument('--keep', type=int, default=50, help='results kept per seed')
     ap.add_argument('--only', type=int, help='one seed')
+    ap.add_argument('--arrival', type=int, help='only this arrival index (with --only)')
+    ap.add_argument('--shard', default='0/1', help='K/N: only the seeds with seed %% N == K (split the work between machines)')
+    ap.add_argument('--happy-window', default='120,220', help='guard: calls below/above the no-manip Happy start the '
+                    'map manips can reach (measured -80..+165 on 11 states); a state without a viable start there is skipped ("" = off)')
+    ap.add_argument('--hs-budget', type=int, default=3, help='--happy both: map manips before Happy and Sad together on '
+                    '3-attack Happy routes')
+    ap.add_argument('--sad-window', default='50,120', help='--happy both: calls below/above the no-manip Sad start '
+                    'the Sad map manips can reach (a state without a viable start there is skipped)')
+    ap.add_argument('--wtf', default='1,3', help='only seeds whose WTF (map 89, variable 143, 1..13) is in LO,HI '
+                    '("" = all)')
+    ap.add_argument('--skip-done', help='comma-separated globs of result .jsonl files: their done arrivals are skipped')
+    ap.add_argument('--no-memo', dest='memo', action='store_false', help='no memo of map stage nodes (identical '
+                    'state + active manips: same subtree)')
+    ap.add_argument('--no-prefix', action='store_true', help='old map stage loop (every combination from its first manip)')
     ap.add_argument('--engine', choices=('c', 'python'), default='c', help='map simulation in C (molesim_c.so) or Python')
     ap.add_argument('--boss-actions', default='nothing', help='BOSS actions of the seeds to use: nothing,attack,attack+crit,twice')
     ap.add_argument('--out', default=os.path.join(HERE, 'moleseeds.txt'))
     args = ap.parse_args()
     args.window = [int(x) for x in args.window.split(',')]
+    args.happy_window = [int(x) for x in args.happy_window.split(',')] if args.happy_window else None
+    args.sad_window = [int(x) for x in args.sad_window.split(',')]
+    global HAPPY
+    HAPPY = args.happy
+    cm.set_happy(args.happy)
     args.reach = [int(x) for x in args.reach.split(',')]
     global POST_BOSS
     if args.post_boss:
@@ -258,7 +613,21 @@ def main():
     global CTL
     CTL = cm.CTl(tl) if args.engine == 'c' else None
     opts, battle_opts = load_manips(args.manips, tl)
+    # map points per stage: every map point of the manips file before that stage's battle (probe frames 1077,
+    # 2908, 4862 = movie frames 1095, 2926, 4880 in base-snap.ltm)
+    global STAGES
+    bounds = {541: (0, 1095), 542: (1095, 2926), 543: (2926, 4880)}
+    STAGES = [(k, t, sorted(P for P in opts if bounds[t][0] <= P < bounds[t][1]) if k == 'map' else None)
+              for k, t, _ in STAGES]
+    print('map points per stage:', [len(p) for k, t, p in STAGES if k == 'map'], file=sys.stderr)
     rows = sd.boss_seeds(args.seeds, tuple(args.boss_actions.split(',')))
+    if args.wtf:
+        lo, hi = (int(x) for x in args.wtf.split(','))
+        n0 = len(rows)
+        rows = [r for r in rows if lo <= sd.wtf(r['seed']) <= hi]
+        print('WTF %d..%d: %d of %d Boss rows' % (lo, hi, len(rows), n0), file=sys.stderr)
+    shard_k, shard_n = (int(x) for x in args.shard.split('/'))
+    rows = [r for r in rows if r['seed'] % shard_n == shard_k]
     if args.only:
         rows = [r for r in rows if r['seed'] == args.only]
     t0 = time.time()
@@ -274,7 +643,7 @@ def main():
             if 'done' in d:
                 done.add(tuple(d['done']))
             else:
-                results.append(d)
+                results.append(rescore(d))
 
     def write():
         results.sort(key=lambda r: r['loss'])
@@ -283,17 +652,73 @@ def main():
             o.write('# loss  seed  sad-actions  crits(A/H/S)  tofu  boss-manips | mole manips (point:variant) | damage\n')
             for r in results:
                 f = r['fights']
-                o.write('%4d  %9d  sad%d  %d/%d/%d  tofu%d  [%s] | %s | A %s H %s S %s\n' % (
-                    r['loss'], r['seed'], f[2]['turns'], sum(f[0]['crit']), sum(f[1]['crit']), sum(f[2]['crit']),
+                o.write('%4d  %9d  happy-%s  sad%d  %d/%d/%d  tofu%d  [%s] | %s | A %s H %s S %s\n' % (
+                    r['loss'], r['seed'], f[1].get('mode') or 'attack', f[2]['turns'], sum(f[0]['crit']), sum(f[1]['crit']), sum(f[2]['crit']),
                     r['tofu'], r['boss_manips'], ' '.join(r['manips']) or '-',
                     f[0]['dmg'], f[1]['dmg'], f[2]['dmg']))
         os.replace(args.out + '.tmp', args.out)
 
-    with mp.Pool(args.jobs) as pool:
+    with mp.get_context('fork').Pool(args.jobs) as pool:
         jobs = [j for js in pool.imap(_plan, rows) for j in js]
-        todo = [j for j in jobs if (j[0]['seed'], j[1]) not in done]
+        # several Boss totals of a seed can reach the same arrival: the same map 95 run, keep the cheapest
+        best = {}
+        for j in jobs:
+            k = (j[0]['seed'], j[1])
+            if k not in best or j[0]['lost'] + j[2] < best[k][0]['lost'] + best[k][2]:
+                best[k] = j
+        jobs = sorted(best.values(), key=lambda j: (j[0]['seed'], j[0]['total'], j[1]))
+        if args.skip_done:
+            # arrivals searched before with the same settings (other result files): the map 95 search from an
+            # arrival does not depend on the Boss fight that led there
+            # (only arrivals without results: where routes were found, a cheaper Boss fight may lower them)
+            skip, found = set(), set()
+            for pattern in args.skip_done.split(','):
+                for path in glob.glob(pattern):
+                    for line in open(path):
+                        d = json.loads(line)
+                        if 'done' in d:
+                            skip.add(tuple(d['done']))
+                        elif 'loss' in d:
+                            found.add((d['seed'], d['arrival']))
+            done |= skip - found
+        todo = [j for j in jobs if (j[0]['seed'], j[1]) not in done and (args.arrival is None or j[1] == args.arrival)]
         print('%d seeds, %d arrivals to search, %d done before (%.0f s)' % (len(rows), len(todo), len(jobs) - len(todo),
               time.time() - t0), file=sys.stderr, flush=True)
+        if args.happy == 'both':
+            # the Angry stage per arrival (cheap), then one sub-job per post-Angry state on all workers; an
+            # arrival is stored as done when all its sub-jobs are
+            with open(store, 'a') as st:
+                pend, subs, k = {}, [], 0
+                for job, n1, items in pool.imap_unordered(_angry, todo):
+                    key = (job[0]['seed'], job[1])
+                    if not items:
+                        st.write(json.dumps({'done': list(key)}) + '\n'); k += 1
+                        continue
+                    pend[key] = [len(items), [], n1, 0]
+                    subs += [(job, [it]) for it in items]
+                st.flush()
+                print('Angry stage done: %d arrivals without a 2-attack Angry state, %d arrivals with %d states (%.0f s)' % (
+                      k, len(pend), len(subs), time.time() - t0), file=sys.stderr, flush=True)
+                for job, n2, res, sp in pool.imap_unordered(_hs, subs):
+                    key = (job[0]['seed'], job[1])
+                    p = pend[key]; p[0] -= 1; p[1] += res; p[2] += n2; p[3] += sp
+                    if p[0]:
+                        continue
+                    res = sorted(p[1], key=lambda r: r['loss'])[:args.keep]
+                    results.extend(res)
+                    for r in res:
+                        st.write(json.dumps(r) + '\n')
+                    # sad_pass: states with a viable Sad start in reach (promising for a deeper search)
+                    st.write(json.dumps({'done': list(key), 'sad_pass': p[3], 'sims': p[2]}) + '\n')
+                    st.flush()
+                    write()
+                    k += 1
+                    print('seed %d arrival %d (%d/%d): %d simulations, %d results, %d Sad-promising states, %.0f s' % (
+                          key[0], key[1], k, len(todo), p[2], len(res), p[3], time.time() - t0), file=sys.stderr, flush=True)
+                    del pend[key]
+            write()
+            print('%d results -> %s' % (len(results), args.out))
+            return
         with open(store, 'a') as st:
             for k, (job, n, res) in enumerate(pool.imap_unordered(_work, todo)):
                 results.extend(res)
