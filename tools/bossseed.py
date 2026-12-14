@@ -432,7 +432,8 @@ def load_manips(path):
     """The manips file (see bossmanips.txt): lines "NAME POSITION DELTA:FRAMES ...", POSITION the RNG
     tracer's total when the textbox starts in the reference run of the timeline, each option a number
     of calls more (or less, negative) than the reference and the frames it loses. The reference (0:0) is
-    always an option. Returns [(name, position, [(delta, frames)])] in the order of the positions."""
+    always an option, unless the line gives 0:FRAMES itself (e.g. 0:10: the reference route loses 10 frames
+    against the others). Returns [(name, position, [(delta, frames)])] in the order of the positions."""
     out = []
     for line in open(path):
         line = line.split('#', 1)[0].strip()
@@ -447,6 +448,8 @@ def load_manips(path):
                 frame = int(o[1:])
                 continue
             parts = o.split(':')
+            if int(parts[0]) == 0:
+                options.discard((0, 0))
             options.add((int(parts[0]), int(parts[1])))
             if len(parts) > 2:
                 clears[int(parts[0])] = int(parts[2])
@@ -480,12 +483,22 @@ def manip_frames(timeline, manips, choices, wait, ref_wait):
     return ' '.join(out)
 
 
+WTF = None   # (tracer index in the reference run, lo, hi): the WTF condition (search --wtf)
+
+
 def manip_events(timeline, manips, max_frames):
     """The timeline's events with the manips as ('M', position, options, name), options with at most
-    max_frames frames lost each"""
+    max_frames frames lost each; with WTF set also ('F', position, lo, hi): the roll of WTF (variable 143,
+    Math.randomInt(13) + 1, map 89 event 5), which must be lo..hi"""
     import bisect
     events = list(timeline.events)
     keys = [e[1] if not isinstance(e[1], list) else e[1][0] for e in events]
+    if WTF:
+        index, lo, hi = WTF
+        tl = index - 2 * bisect.bisect_left(timeline.roll_indices, index)
+        k = bisect.bisect_right(keys, tl)
+        events.insert(k, ('F', tl, lo, hi))
+        keys.insert(k, tl)
     for name, position, options in manips:
         # the timeline's positions do not count the encounter rolls before
         tl = position - 2 * bisect.bisect_left(timeline.roll_indices, position)
@@ -536,6 +549,9 @@ def reachable(timeline, events, value):
                 p = event[1]
                 w = 60 + math.floor(15 * value(p[1] + shift)) + math.floor(15 * value(p[3] + shift))
                 merge(new, (shift - (0 if w <= 84 else 1 if w == 85 else 2), count, steps), val)
+            elif kind == 'F':
+                if event[2] <= math.floor(13 * value(event[1] + shift)) + 1 <= event[3]:
+                    merge(new, (shift, count, steps), val)
             elif kind == 'M':
                 for delta, frames in event[2]:
                     choice = val[2] + (((event[3], delta),) if delta else ())
@@ -560,11 +576,15 @@ def manip_window(manips, max_frames):
 MANIP_STATE = None
 
 
-def init_manip_worker(path, manips_path, max_frames):
-    global MANIP_STATE
+def init_manip_worker(path, manips_path, max_frames, window=None, all_fights=None, wtf=None):
+    """window: (lo, hi) of the total changes searched (default: all the manips reach); all_fights: None (each
+    seed's best fight) or the most frames lost of the fights to keep (all of them)"""
+    global MANIP_STATE, WTF
+    WTF = wtf
     timeline = Timeline(path)
     manips = load_manips(manips_path)
-    MANIP_STATE = (timeline, manip_events(timeline, manips, max_frames), manip_window(manips, max_frames))
+    MANIP_STATE = (timeline, manip_events(timeline, manips, max_frames), window or manip_window(manips, max_frames),
+                   all_fights)
 
 
 def manip_chunk(job):
@@ -573,7 +593,7 @@ def manip_chunk(job):
     seed, total, crits, manip choices)"""
     import numpy as np
     first, last, total, offset, turns, keep = job
-    timeline, events, (lo, hi) = MANIP_STATE
+    timeline, events, (lo, hi), all_fights = MANIP_STATE
     g = c_generate()
     seeds = np.arange(first, last + 1, dtype=np.int64)
     cap = 1 << 16
@@ -600,7 +620,10 @@ def manip_chunk(job):
             if r is None:
                 continue
             key = (attacks, hp > SURE_HP, frames + r[0], bool(twice), r[1] or 0, seed, t, crits, r[2], frames)
-            if best is None or key[:3] < best[:3]:
+            if all_fights is not None:
+                if key[2] <= all_fights:
+                    results.append(key)
+            elif best is None or key[:3] < best[:3]:
                 best = key
         if best:
             results.append(best)
@@ -611,6 +634,8 @@ def search_manips(args):
     import multiprocessing
     manips = load_manips(args.manips)
     lo, hi = manip_window(manips, args.manip_frames)
+    if args.window:
+        lo, hi = max(lo, args.window[0]), min(hi, args.window[1])
     reference = Timeline(args.timeline)
     _, ref_wait = fight_total(args.ref_seed, args.total, args.offset, reference)
     print('%d textbox manips (up to %d frames lost each): fight totals %d to %d searched per seed'
@@ -621,6 +646,12 @@ def search_manips(args):
     header = '# bossseed.py search --manips %s: total %d, offset %d, turns %d, timeline %s, manip frames %d' % (
         os.path.basename(args.manips), args.total, args.offset, args.turns, os.path.basename(args.timeline),
         args.manip_frames)
+    if args.window:
+        header += ', window %d,%d' % tuple(args.window)
+    if args.all is not None:
+        header += ', all fights with at most %d frames lost' % args.all
+    if args.wtf:
+        header += ', WTF %d-%d (index %d)' % (args.wtf[0], args.wtf[1], args.wtf_index)
     if os.path.exists(save):
         for line in open(save):
             if line.startswith('# bossseed.py search') and line.strip() != header:
@@ -629,7 +660,7 @@ def search_manips(args):
                 ranges = [list(map(int, r.split('-'))) for r in line[11:].strip().split(', ') if r]
             elif line.strip() and not line.startswith('#'):
                 f = line.split()
-                found[int(f[0])] = line.rstrip('\n')
+                found[(int(f[0]), int(f[4])) if args.all is not None else int(f[0])] = line.rstrip('\n')
     start = args.start if args.start is not None else (ranges[-1][1] + 1 if ranges else 1)
     print('searching seeds %d-%d' % (start, args.end), flush=True)
 
@@ -669,10 +700,14 @@ def search_manips(args):
     tried = 0
     t0 = last_save = last_report = time.time()
     try:
-        with multiprocessing.Pool(args.jobs, init_manip_worker, (args.timeline, args.manips, args.manip_frames)) as pool:
+        wtf = (args.wtf_index, args.wtf[0], args.wtf[1]) if args.wtf else None
+        with multiprocessing.get_context('fork').Pool(args.jobs, init_manip_worker, (
+                args.timeline, args.manips, args.manip_frames, (lo, hi), args.all, wtf)) as pool:
             for count, last, results in pool.imap(manip_chunk, jobs):
                 for r in results:
-                    found[r[5]] = line(r)
+                    found[(r[5], r[6]) if args.all is not None else r[5]] = line(r)
+                    if args.all is not None:
+                        continue
                     print('  seed %d: %d attacks, %d frames lost, %d crits, BOSS %s, total %d%s, manips %s' % (
                         r[5], r[0], r[2], r[7], boss_action(r[9], r[7], r[3]), r[6], ', BOSS at 15 HP' if r[1] else '',
                         ' '.join('%s%+d' % c for c in r[8]) or '-'), flush=True)
@@ -1333,6 +1368,15 @@ def main():
                            help="the seed of the timeline's reference run (default 1), for the frames to clear")
             p.add_argument('--manip-frames', type=int, default=0,
                            help='use the manip options that lose at most this many frames each (default 0)')
+            p.add_argument('--window', type=lambda x: [int(v) for v in x.split(',')],
+                           help='LO,HI: search only the fight totals that the manips change by LO to HI calls')
+            p.add_argument('--wtf', type=lambda x: [int(v) for v in x.split(',')], metavar='LO,HI',
+                           help='with --manips: only fights where WTF (map 89, variable 143, 1..13) is LO..HI')
+            p.add_argument('--wtf-index', type=int, default=304,
+                           help="the WTF roll's tracer index in the timeline's run (304 in the reference)")
+            p.add_argument('--all', type=int, metavar='FRAMES',
+                           help='keep every fight (seed and total) with at most FRAMES frames lost, not only '
+                                "each seed's best (one line each)")
             p.add_argument('--save', default=None,
                            help='file that keeps the seeds searched and found (default bossseeds.txt); '
                                 'a search continues it')

@@ -6,10 +6,11 @@
 --   "@@ end ID"       when variant ID reached its end frame
 -- Plan lines (in order):
 --   save F                      play on to frame F, save state 1 there
---   variant ID END [f1 f2 ... +F:N ...]
+--   variant ID END [f1 f2 ... +F:N ... zF ...]
 --                               load state 1, clear the KEYS on frames f1..., insert N empty frames before
 --                               movie frame F (frame numbers of the movie; the movie's later frames move
---                               N later), play to END (a frame of the variant)
+--                               N later), press z on frame F (zF, in addition to the movie's input; frame
+--                               of the variant), play to END (a frame of the variant)
 --   quit
 -- Progress (done IDs) goes to PROGRESS; on a restart, variants already done are skipped.
 -- INPUTS: the movie's inputs file; KEYS (default 78 7a, x and z): the keys a variant clears.
@@ -38,13 +39,17 @@ for l in io.lines(os.getenv("PLAN")) do
   for t in l:gmatch("%S+") do w[#w + 1] = t end
   if w[1] == "save" then plan[#plan + 1] = {kind = "save", frame = tonumber(w[2])}
   elseif w[1] == "variant" then
-    local clear, inserts = {}, {}
+    local clear, inserts, press = {}, {}, {}
     for i = 4, #w do
       local F, N = w[i]:match("^%+(%d+):(%d+)$")
-      if F then inserts[#inserts + 1] = {tonumber(F), tonumber(N)} else clear[tonumber(w[i])] = true end
+      local P = w[i]:match("^z(%d+)$")
+      if F then inserts[#inserts + 1] = {tonumber(F), tonumber(N)}
+      elseif P then press[tonumber(P)] = true
+      else clear[tonumber(w[i])] = true end
     end
     table.sort(inserts, function(a, b) return a[1] < b[1] end)
-    plan[#plan + 1] = {kind = "variant", id = w[2], stop = tonumber(w[3]), clear = clear, inserts = inserts}
+    plan[#plan + 1] = {kind = "variant", id = w[2], stop = tonumber(w[3]), clear = clear, inserts = inserts,
+                       press = press}
   elseif w[1] == "quit" then plan[#plan + 1] = {kind = "quit"} end
 end
 
@@ -131,12 +136,13 @@ callback.onInput(function()
   end
   -- every frame gets its whole input from the movie file (libTAS keeps inputs changed by Lua in the movie in
   -- memory, so earlier variants may have changed any frame)
-  local cur = (mode == "variant" and current) or {inserts = {}, clear = {}}
+  local cur = (mode == "variant" and current) or {inserts = {}, clear = {}, press = {}}
   if #cur.inserts == 0 or f < cur.inserts[1][1] then
     input.clear()
     for k, _ in pairs(ORIG[f] or {}) do
       if not cur.clear[f] or not CLEARS[k] then input.setKey(k, 1) end
     end
+    if cur.press[f] then input.setKey(0x7a, 1) end
     local m = MOUSE[f]
     if m then
       input.setMouseCoords(m[1], m[2], m[3])
@@ -157,6 +163,7 @@ callback.onInput(function()
       if not current.clear[f] or not CLEARS[k] then input.setKey(k, 1) end
     end
   end
+  if current.press[f] then input.setKey(0x7a, 1) end
   local m = MOUSE[src]
   if m then
     input.setMouseCoords(m[1], m[2], m[3])
