@@ -87,12 +87,12 @@ def _map_combos(points, opts, maxn):
 
 
 def map_stage_dfs(st0, st, troop, points, opts, maxn, loss, mans, fights, args, viable, skey, new, on_leaf=None,
-                  count_only=False):
+                  count_only=False, rest=0):
     """all manip combinations of a map stage (at most maxn, at different points, total loss <= max_loss) from state
     st, depth first over the points in timeline order: the state is advanced from point to point once and shared by
     every combination with the same earlier manips (prefix sharing); each combination is simulated alone only from
     its last manip to the battle. Adds the viable end states to `new` (cheapest per state). Returns the number of
-    simulations to the battle."""
+    simulations to the battle. rest: a lower bound on the loss still to come after this stage (pruning)."""
     plist = []
     for P in points:
         os_ = [o for o in opts.get(P, []) if o['pos'] is not None]
@@ -141,11 +141,11 @@ def map_stage_dfs(st0, st, troop, points, opts, maxn, loss, mans, fights, args, 
             if st0.run_manips_until(cur, chosen, pos):
                 return                      # the battle comes before this point
             for oc, oname, om in olist:
-                if loss + cost + oc > args.max_loss:
+                if loss + cost + oc + rest > args.max_loss:
                     break
                 dfs(cur, j + 1, chosen + [om], cost + oc, names + ('%d:%s' % (P, oname),))
 
-    if loss <= args.max_loss:
+    if loss + rest <= args.max_loss:
         dfs(st, 0, [], 0, ())
     return count[0]
 
@@ -158,7 +158,27 @@ def map_stage_dfs(st0, st, troop, points, opts, maxn, loss, mans, fights, args, 
 # ------------------------------------------------------------------------------------------------------------
 LAST_STAT = {}
 HAPPY_ATTACK = 56  # user 2026-12-14: a 3-attack Happy fight loses 56 frames against KEL guarding (was 39: crit counted twice)
-TOFU_EXTRA = 33    # user 2026-12-13: each TOFU beyond the first
+TOFU_EXTRA = 33    # user 2026-12-13: each TOFU beyond the first (replaced 2026-12-14 by tofu_cost)
+ANGRY_SCHEME = 2   # user 2026-12-14: no negative scores; a 2-attack Angry fight is 0 and a 3-attack one +ACTION
+                   # (scheme 1 before: 2 attacks -ACTION, 3 attacks 0, i.e. every route 148 lower)
+TOFU_SCHEME = 3    # user 2026-12-14: 0 TOFU lose 17 frames (picking one up later: 50 vs 33 for a victory line),
+                   # 1 or 2 lose nothing, each one more 33 (its victory line)
+
+
+def tofu_cost(n, scheme=TOFU_SCHEME):
+    if scheme == 3:
+        return 17 if n == 0 else 0 if n <= 2 else 33 * (n - 2)
+    if scheme == 2:                       # briefly on 2026-12-14 (wrong numbers)
+        return 33 if n == 0 else 0 if n <= 2 else 17 * (n - 2)
+    return TOFU_EXTRA * max(0, n - 1)     # scheme 1 (2026-12-13)
+
+
+# lower bounds of the fight losses (crits, 3-attack Happy) for pruning, 2026-12-14: measured over 4 seeds x 4000
+# starts x all box shifts (minfight.py) and true for all 3852 stored results: Angry >= 1 crit, Happy guard 2 crits, Happy 3-attack >= 1 crit + HAPPY_ATTACK, Sad 3-action 2 crits
+LB_ANGRY = CRIT
+LB_HAPPY_GUARD = 2 * CRIT
+LB_HAPPY_ATTACK = CRIT + HAPPY_ATTACK
+LB_SAD = 2 * CRIT
 
 
 def points_of(troop):
@@ -198,7 +218,7 @@ def search_both(row, tl, opts, battle_opts, args, results, v, A, cost92, names92
         return vcache[k]
 
     def tofu_loss(fights):
-        return TOFU_EXTRA * max(0, sum(f['tofu'] for f in fights) - 1)
+        return tofu_cost(sum(f['tofu'] for f in fights))
 
     # ---- Angry: map stage (cheapest state per key) and the fight
     angry = {}
@@ -208,15 +228,16 @@ def search_both(row, tl, opts, battle_opts, args, results, v, A, cost92, names92
     else:
         st = st0.start(A)
         n[0] += map_stage_dfs(st0, st, 541, points_of(541), opts, maxmap[0], row['lost'] + cost92, (), (), args,
-                              lambda t, S: viable(541, S), skey, new)
+                              lambda t, S: viable(541, S), skey, new,
+                              rest=LB_ANGRY + min(LB_HAPPY_GUARD, LB_HAPPY_ATTACK) + LB_SAD)
     for loss, mans, fights, s, (tr, S) in new.values():
         for extra, (cost, names) in shifts[541]:
             res = fight(541, S, extra)
             if not res['ok']:
                 continue
             res = dict(res, troop=541)
-            l2 = loss + cost + CRIT * res['crits'] - ACTION
-            if l2 > args.max_loss:
+            l2 = loss + cost + CRIT * res['crits']          # 2-attack Angry = 0 (ANGRY_SCHEME 2)
+            if l2 + min(LB_HAPPY_GUARD, LB_HAPPY_ATTACK) + LB_SAD > args.max_loss:
                 continue
             s2 = st0.copy(s); s2.i = S + res['block']
             key = (skey(s2), res['tofu'])
@@ -260,14 +281,15 @@ def search_both(row, tl, opts, battle_opts, args, results, v, A, cost92, names92
                 results.append(dict(seed=seed, loss=l3, boss_lost=row['lost'], boss_manips=row['boss_manips'],
                                     arrival=A, rolls92=rolls92, manips=names92 + mans + names + nm2,
                                     tofu=sum(f['tofu'] for f in fs), scheme='both', crit=CRIT, action=ACTION,
-                                    happy_attack=HAPPY_ATTACK, tofu_extra=TOFU_EXTRA,
+                                    happy_attack=HAPPY_ATTACK, tofu_extra=TOFU_EXTRA, tofu_scheme=TOFU_SCHEME,
+                                    angry_scheme=ANGRY_SCHEME,
                                     fights=[dict(troop=f['troop'], dmg=f['dmg'], crit=f['crit'], mode=f.get('mode'),
                                                  turns=f.get('turns', f.get('attacks')), tofu=f['tofu'], omori=f['omori'])
                                             for f in fs]))
                 if len(results) > 4 * args.keep:          # keep the cheapest only
                     results.sort(key=lambda r: r['loss']); del results[args.keep:]
         k = map_stage_dfs(st0, x2, 543, points_of(543), opts, cap, loss, mans, fights, args, None, skey, None,
-                          on_leaf=sad_leaf)
+                          on_leaf=sad_leaf, rest=LB_SAD)
         n[0] += k; stat['sad_sims'] += k
 
     if angry_only:
@@ -303,13 +325,14 @@ def search_both(row, tl, opts, battle_opts, args, results, v, A, cost92, names92
                         continue
                     res = dict(res, troop=542, mode=mode)
                     l2 = l1 + cost + c2 + CRIT * res['crits'] + (HAPPY_ATTACK if mode == 'attack' else 0)
-                    if l2 > args.max_loss:
+                    if l2 + LB_SAD > args.max_loss:
                         continue
                     x2 = st0.copy(x); x2.i = S + res['block']
                     cap = maxmap[2] if mode == 'guard' else min(maxmap[2], args.hs_budget - nch)
                     sad_stage(x2, l2, mans1 + names + nm2, fights1 + (res,), cap)
         k = map_stage_dfs(st0, s1, 542, points_of(542), opts, hmax, l1, mans1, fights1, args, None, skey, None,
-                          on_leaf=happy_leaf)
+                          on_leaf=happy_leaf,
+                          rest=(LB_HAPPY_GUARD if guard_ok else LB_HAPPY_ATTACK) + LB_SAD)
         n[0] += k             # (not n[0] += f(): the Sad stage adds to n[0] during the call)
         LAST_STAT['sad_pass'] = stat['sad_pass']
         if os.environ.get('MOLESTATS'):
@@ -326,23 +349,40 @@ def rescore(r):
         if r['fights'][1].get('mode') == 'attack' and r.get('happy_attack', 39) != HAPPY_ATTACK:
             r['loss'] += HAPPY_ATTACK - r.get('happy_attack', 39)
             r['happy_attack'] = HAPPY_ATTACK
-        return r
+        # results stored with another TOFU scoring (scheme 1 until 2026-12-14)
+        if r.get('tofu_scheme', 1) != TOFU_SCHEME:
+            r['loss'] += tofu_cost(r['tofu']) - tofu_cost(r['tofu'], r.get('tofu_scheme', 1))
+            r['tofu_scheme'] = TOFU_SCHEME
+        return rescore_angry(r)
     f = r['fights']
-    n = sum(x['turns'] == 2 for x in f[:1]) * -1 + sum(x['turns'] == 4 for x in f[2:])
+    if r.get('angry_scheme', 1) == 1:
+        # scheme 1 results: their ACTION was r['action'] (140 if missing) on the 2-attack Angry (-) and 4-action Sad (+)
+        n = sum(x['turns'] == 2 for x in f[:1]) * -1 + sum(x['turns'] == 4 for x in f[2:])
+        r['loss'] += (ACTION - r.get('action', 140)) * n
     crits = sum(sum(x['crit']) for x in f)
-    r['loss'] += (ACTION - r.get('action', 140)) * n + (CRIT - r.get('crit', 17)) * crits
+    r['loss'] += (CRIT - r.get('crit', 17)) * crits
     r['action'], r['crit'] = ACTION, CRIT
+    return rescore_angry(r)
+
+
+def rescore_angry(r):
+    """scheme 1 (2-attack Angry -ACTION, 3 attacks 0) -> scheme 2 (2 attacks 0, 3 attacks +ACTION): +ACTION either way"""
+    if r.get('angry_scheme', 1) != ANGRY_SCHEME:
+        r['loss'] += ACTION
+        r['angry_scheme'] = ANGRY_SCHEME
     return r
 
 
 def fight_loss(r):
+    """(old single-mode search, --happy attack|guard) no negative parts since 2026-12-14: 3-attack Angry and 4-action
+    Sad +ACTION, Happy with KEL guarding 0 and 3 attacks +HAPPY_ATTACK (was: 2-attack Angry -ACTION, guard -GUARD_SAVE)"""
     loss = CRIT * r['crits']
-    if r['troop'] == 541 and r['attacks'] == 2:
-        loss -= ACTION
+    if r['troop'] == 541 and r['attacks'] != 2:
+        loss += ACTION
     if r['troop'] == 543 and r['turns'] == 4:
         loss += ACTION
-    if r['troop'] == 542 and HAPPY == 'guard':
-        loss -= GUARD_SAVE
+    if r['troop'] == 542 and HAPPY == 'attack':
+        loss += HAPPY_ATTACK
     return loss
 
 
@@ -515,6 +555,7 @@ def search_arrival(row, tl, opts, battle_opts, args, results, v, A, cost92, name
             continue
         results.append(dict(seed=seed, loss=loss, boss_lost=row['lost'], boss_manips=row['boss_manips'],
                             arrival=A, rolls92=rolls92, manips=names92 + mans, tofu=tofu, action=ACTION, crit=CRIT, happy=HAPPY,
+                            angry_scheme=ANGRY_SCHEME, happy_attack=HAPPY_ATTACK if HAPPY == 'attack' else 0,
                             fights=[dict(troop=f['troop'], dmg=f['dmg'], crit=f['crit'],
                                          turns=f.get('turns', f.get('attacks')), tofu=f['tofu'], omori=f['omori'])
                                     for f in fights]))
@@ -648,7 +689,7 @@ def main():
     def write():
         results.sort(key=lambda r: r['loss'])
         with open(args.out + '.tmp', 'w') as o:
-            o.write('# molesearch.py: loss = Boss loss + manip frames + %d per mole crit + %d per extra action\n' % (CRIT, ACTION))
+            o.write('# molesearch.py: loss = Boss loss + manip frames + %d per mole crit + %d per extra action (3-attack Angry) + %d for a 3-attack Happy + TOFU\n' % (CRIT, ACTION, HAPPY_ATTACK))
             o.write('# loss  seed  sad-actions  crits(A/H/S)  tofu  boss-manips | mole manips (point:variant) | damage\n')
             for r in results:
                 f = r['fights']
