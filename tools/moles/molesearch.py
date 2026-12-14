@@ -86,21 +86,70 @@ def _map_combos(points, opts, maxn):
     return out
 
 
+_PLISTS = {}
+
+
+def stage_points(points, opts):
+    """the manip points of a map stage in timeline order with their options by cost (cached)"""
+    k = (tuple(points), id(opts))
+    pl = _PLISTS.get(k)
+    if pl is None:
+        pl = []
+        for P in points:
+            os_ = [o for o in opts.get(P, []) if o['pos'] is not None]
+            if os_:
+                pl.append((P, os_[0]['pos'], sorted([(o['cost'], o['name'], (o['pos'], o['ins'], o['pattern'], o['ref']))
+                                                     for o in os_], key=lambda x: x[0])))
+        pl.sort(key=lambda x: x[1])
+        _PLISTS[k] = pl = (pl, opts)
+    return pl[0]
+
+
+class VFilter:
+    """per arrival: can a fight of `troop` starting at S succeed (fn(S)), as a byte table for the C stage search
+    (-1 = not computed yet, filled when a leaf asks)"""
+    def __init__(self, fn, base, n):
+        import ctypes
+        self.fn, self.base = fn, base
+        self.arr = (ctypes.c_byte * n)(*([-1] * n))
+
+    def __call__(self, S):
+        k = S - self.base
+        if 0 <= k < len(self.arr):
+            if self.arr[k] < 0:
+                self.arr[k] = 1 if self.fn(S) else 0
+            return self.arr[k] == 1
+        return self.fn(S)
+
+
 def map_stage_dfs(st0, st, troop, points, opts, maxn, loss, mans, fights, args, viable, skey, new, on_leaf=None,
-                  count_only=False, rest=0):
+                  count_only=False, rest=0, vfilter=None):
     """all manip combinations of a map stage (at most maxn, at different points, total loss <= max_loss) from state
     st, depth first over the points in timeline order: the state is advanced from point to point once and shared by
     every combination with the same earlier manips (prefix sharing); each combination is simulated alone only from
     its last manip to the battle. Adds the viable end states to `new` (cheapest per state). Returns the number of
-    simulations to the battle. rest: a lower bound on the loss still to come after this stage (pruning)."""
-    plist = []
-    for P in points:
-        os_ = [o for o in opts.get(P, []) if o['pos'] is not None]
-        if os_:
-            plist.append((P, os_[0]['pos'], sorted([(o['cost'], o['name'], (o['pos'], o['ins'], o['pattern'], o['ref']))
-                                                   for o in os_], key=lambda x: x[0])))
-    plist.sort(key=lambda x: x[1])
+    simulations to the battle. rest: a lower bound on the loss still to come after this stage (pruning).
+    vfilter: a VFilter of the fights that can succeed (the C search skips leaves without one; with --engine c and
+    without --py-dfs the whole search runs in C, cmolesim.stage_dfs)."""
+    plist = stage_points(points, opts)
     count = [0]
+    if getattr(args, 'c_dfs', False) and hasattr(st0, 'stage_dfs'):
+        vf = vfilter or VFilter(lambda S: viable(troop, S), st.i - 3000, 12000)
+
+        def cleaf(x, S, names, nch, cost):
+            if not vf(S):
+                return
+            r = (troop, S)
+            if on_leaf is not None:
+                on_leaf(x, r, nch, cost, names)
+                return
+            if not viable(troop, S):
+                return
+            key = skey(x)
+            cand = (loss + cost, mans + names, fights, x, r)
+            if key not in new or cand[0] < new[key][0]:
+                new[key] = cand
+        return st0.stage_dfs(st, troop, plist, maxn, args.max_loss - loss - rest, args.memo, vf.arr, vf.base, cleaf)
 
     def leaf(s, chosen, cost, names):
         x = st0.copy(s)
@@ -220,6 +269,11 @@ def search_both(row, tl, opts, battle_opts, args, results, v, A, cost92, names92
     def tofu_loss(fights):
         return tofu_cost(sum(f['tofu'] for f in fights))
 
+    # fights that can succeed at S (any box shift; HAPPY: guard or 3 attacks), as tables for the C stage search
+    vf = {541: VFilter(lambda S: viable(541, S), A - 3000, 12000),
+          542: VFilter(lambda S: viable(542, S, ('guard', 'attack')), A - 3000, 12000),
+          543: VFilter(lambda S: viable(543, S), A - 3000, 12000)}
+
     # ---- Angry: map stage (cheapest state per key) and the fight
     angry = {}
     new = {}
@@ -229,7 +283,7 @@ def search_both(row, tl, opts, battle_opts, args, results, v, A, cost92, names92
         st = st0.start(A)
         n[0] += map_stage_dfs(st0, st, 541, points_of(541), opts, maxmap[0], row['lost'] + cost92, (), (), args,
                               lambda t, S: viable(541, S), skey, new,
-                              rest=LB_ANGRY + min(LB_HAPPY_GUARD, LB_HAPPY_ATTACK) + LB_SAD)
+                              rest=LB_ANGRY + min(LB_HAPPY_GUARD, LB_HAPPY_ATTACK) + LB_SAD, vfilter=vf[541])
     for loss, mans, fights, s, (tr, S) in new.values():
         for extra, (cost, names) in shifts[541]:
             res = fight(541, S, extra)
@@ -289,7 +343,7 @@ def search_both(row, tl, opts, battle_opts, args, results, v, A, cost92, names92
                 if len(results) > 4 * args.keep:          # keep the cheapest only
                     results.sort(key=lambda r: r['loss']); del results[args.keep:]
         k = map_stage_dfs(st0, x2, 543, points_of(543), opts, cap, loss, mans, fights, args, None, skey, None,
-                          on_leaf=sad_leaf, rest=LB_SAD)
+                          on_leaf=sad_leaf, rest=LB_SAD, vfilter=vf[543])
         n[0] += k; stat['sad_sims'] += k
 
     if angry_only:
@@ -332,7 +386,7 @@ def search_both(row, tl, opts, battle_opts, args, results, v, A, cost92, names92
                     sad_stage(x2, l2, mans1 + names + nm2, fights1 + (res,), cap)
         k = map_stage_dfs(st0, s1, 542, points_of(542), opts, hmax, l1, mans1, fights1, args, None, skey, None,
                           on_leaf=happy_leaf,
-                          rest=(LB_HAPPY_GUARD if guard_ok else LB_HAPPY_ATTACK) + LB_SAD)
+                          rest=(LB_HAPPY_GUARD if guard_ok else LB_HAPPY_ATTACK) + LB_SAD, vfilter=vf[542])
         n[0] += k             # (not n[0] += f(): the Sad stage adds to n[0] during the call)
         LAST_STAT['sad_pass'] = stat['sad_pass']
         if os.environ.get('MOLESTATS'):
@@ -621,6 +675,8 @@ def main():
     ap.add_argument('--keep', type=int, default=50, help='results kept per seed')
     ap.add_argument('--only', type=int, help='one seed')
     ap.add_argument('--arrival', type=int, help='only this arrival index (with --only)')
+    ap.add_argument('--arr-shard', default='0/1', help='K/N: only every N-th arrival to search, from the K-th (splits one '
+                    'heavy seed list between machines; the arrivals in seed and arrival order)')
     ap.add_argument('--shard', default='0/1', help='K/N: only the seeds with seed %% N == K (split the work between machines)')
     ap.add_argument('--happy-window', default='120,220', help='guard: calls below/above the no-manip Happy start the '
                     'map manips can reach (measured -80..+165 on 11 states); a state without a viable start there is skipped ("" = off)')
@@ -633,6 +689,8 @@ def main():
     ap.add_argument('--skip-done', help='comma-separated globs of result .jsonl files: their done arrivals are skipped')
     ap.add_argument('--no-memo', dest='memo', action='store_false', help='no memo of map stage nodes (identical '
                     'state + active manips: same subtree)')
+    ap.add_argument('--py-dfs', dest='c_dfs', action='store_false', help='the map stage search in Python (the C one, '
+                    'cmolesim.stage_dfs, is the same search, faster)')
     ap.add_argument('--no-prefix', action='store_true', help='old map stage loop (every combination from its first manip)')
     ap.add_argument('--engine', choices=('c', 'python'), default='c', help='map simulation in C (molesim_c.so) or Python')
     ap.add_argument('--boss-actions', default='nothing', help='BOSS actions of the seeds to use: nothing,attack,attack+crit,twice')
@@ -680,11 +738,22 @@ def main():
     results, done = [], set()
     if os.path.exists(store):
         for line in open(store):
-            d = json.loads(line)
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue            # a line cut off when a worker was stopped while writing it
             if 'done' in d:
                 done.add(tuple(d['done']))
             else:
                 results.append(rescore(d))
+
+    if os.path.exists(store) and os.path.getsize(store):
+        with open(store, 'rb') as f:
+            f.seek(-1, 2)
+            cut = f.read(1) != b'\n'
+        if cut:
+            with open(store, 'a') as f:
+                f.write('\n')          # end a cut-off line, so the next one is whole
 
     def write():
         results.sort(key=lambda r: r['loss'])
@@ -716,13 +785,20 @@ def main():
             for pattern in args.skip_done.split(','):
                 for path in glob.glob(pattern):
                     for line in open(path):
-                        d = json.loads(line)
+                        try:
+                            d = json.loads(line)
+                        except ValueError:
+                            continue
                         if 'done' in d:
                             skip.add(tuple(d['done']))
                         elif 'loss' in d:
                             found.add((d['seed'], d['arrival']))
             done |= skip - found
         todo = [j for j in jobs if (j[0]['seed'], j[1]) not in done and (args.arrival is None or j[1] == args.arrival)]
+        ak, an = (int(x) for x in args.arr_shard.split('/'))
+        if an > 1:
+            todo = [j for j in jobs if (args.arrival is None or j[1] == args.arrival)][ak::an]
+            todo = [j for j in todo if (j[0]['seed'], j[1]) not in done]
         print('%d seeds, %d arrivals to search, %d done before (%.0f s)' % (len(rows), len(todo), len(jobs) - len(todo),
               time.time() - t0), file=sys.stderr, flush=True)
         if args.happy == 'both':
@@ -740,9 +816,33 @@ def main():
                 st.flush()
                 print('Angry stage done: %d arrivals without a 2-attack Angry state, %d arrivals with %d states (%.0f s)' % (
                       k, len(pend), len(subs), time.time() - t0), file=sys.stderr, flush=True)
+                # progress file (args.out + '.progress', rewritten at most every 10 s): sub-jobs done, simulations
+                t1, nsub, sims, lastw = time.time(), 0, 0, 0.0
+                nsubs = {key: n[0] for key, n in pend.items()}
+
+                def progress(final=False):
+                    el = time.time() - t1
+                    eta = el * (len(subs) - nsub) / nsub if nsub else 0
+                    with open(args.out + '.progress.tmp', 'w') as o:
+                        o.write('%s: %s\n' % (os.path.basename(args.out)[:-4], 'finished' if final else 'running'))
+                        o.write('sub-jobs (states after the ANGRY fight) done: %d of %d (%.1f%%)\n' % (
+                            nsub, len(subs), 100.0 * nsub / max(1, len(subs))))
+                        o.write('arrivals done: %d of %d; simulations so far: %d (%.0f per s)\n' % (
+                            k, len(todo), sims, sims / max(el, 1)))
+                        o.write('running %.1f h; rough ETA by sub-jobs: %.1f h more (sub-jobs differ a lot)\n' % (
+                            el / 3600, eta / 3600))
+                        for key2, q in sorted(pend.items()):
+                            if q[0] < nsubs[key2]:
+                                o.write('  arrival %d %d: %d of %d sub-jobs done\n' % (key2[0], key2[1], nsubs[key2] - q[0],
+                                                                                       nsubs[key2]))
+                    os.replace(args.out + '.progress.tmp', args.out + '.progress')
+
                 for job, n2, res, sp in pool.imap_unordered(_hs, subs):
                     key = (job[0]['seed'], job[1])
                     p = pend[key]; p[0] -= 1; p[1] += res; p[2] += n2; p[3] += sp
+                    nsub += 1; sims += n2
+                    if time.time() - lastw > 10:
+                        progress(); lastw = time.time()
                     if p[0]:
                         continue
                     res = sorted(p[1], key=lambda r: r['loss'])[:args.keep]
@@ -754,9 +854,10 @@ def main():
                     st.flush()
                     write()
                     k += 1
-                    print('seed %d arrival %d (%d/%d): %d simulations, %d results, %d Sad-promising states, %.0f s' % (
-                          key[0], key[1], k, len(todo), p[2], len(res), p[3], time.time() - t0), file=sys.stderr, flush=True)
+                    print('seed %d arrival %d (%d/%d): %d simulations, %d results, %d Sad-promising states, %d sub-jobs, %.0f s' % (
+                          key[0], key[1], k, len(todo), p[2], len(res), p[3], nsubs[key], time.time() - t0), file=sys.stderr, flush=True)
                     del pend[key]
+                progress(final=True)
             write()
             print('%d results -> %s' % (len(results), args.out))
             return

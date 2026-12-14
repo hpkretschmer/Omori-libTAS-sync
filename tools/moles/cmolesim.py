@@ -56,6 +56,33 @@ LIB.fight.argtypes = [C.POINTER(C.c_double), C.c_long, C.c_long, C.POINTER(Tab),
 LIB.set_happy_guard.argtypes = [C.c_int]
 
 
+# the map stage search in C (stage_dfs, 2026-12-14)
+class DPoint(C.Structure):
+    _fields_ = [('pos', C.c_int), ('start', C.c_int), ('count', C.c_int)]
+
+
+class DOpt(C.Structure):
+    _fields_ = [('m', CManip), ('cost', C.c_int), ('gid', C.c_int)]
+
+
+LIB.suffix_stats.argtypes = [C.POINTER(C.c_long), C.POINTER(C.c_long)]
+LIB.set_suffix.argtypes = [C.c_int]
+LIB.set_suffix(0 if os.environ.get('MOLE_SUFFIX') == '0' else 1)   # MOLE_SUFFIX=0: no suffix cache (checks)
+
+
+def suffix_stats():
+    h, m = C.c_long(), C.c_long()
+    LIB.suffix_stats(C.byref(h), C.byref(m))
+    return h.value, m.value
+
+
+LEAF_CB = C.CFUNCTYPE(None, C.POINTER(State), C.c_long, C.c_int, C.POINTER(C.c_int), C.c_int)
+LIB.stage_dfs.restype = C.c_long
+LIB.stage_dfs.argtypes = [C.POINTER(CTimeline), C.POINTER(C.c_double), C.c_long, C.c_long, C.POINTER(State), C.c_int,
+                          C.POINTER(DPoint), C.c_int, C.POINTER(DOpt), C.c_int, C.c_int, C.c_int,
+                          C.POINTER(C.c_byte), C.c_long, C.c_long, LEAF_CB]
+
+
 def set_happy(mode):
     LIB.set_happy_guard(1 if mode == 'guard' else 0)
     ms.set_happy(mode)
@@ -161,6 +188,47 @@ class CStepper:
         """advances st without manips to timeline position stop; returns a battle (troop, S) if one came first"""
         r = LIB.run_until(C.byref(self.ctl.t), self.vals, self.first, len(self.vals), C.byref(st), stop)
         return (r, st.i) if r else None
+
+    _plans = {}    # id(plist) -> (DPoint array, DOpt array, [(P, option name, cost)] per DOpt, keep-alive)
+
+    def plan(self, plist):
+        """the C tables of a map stage's points [(P, pos, [(cost, name, (pos, ins, pattern, ref))])], cached"""
+        k = id(plist)
+        p = CStepper._plans.get(k)
+        if p is None or p[3] is not plist:
+            pts, opts, info, gids = [], [], [], {}
+            for P, pos, olist in plist:
+                pts.append(DPoint(pos, len(opts), len(olist)))
+                for cost, name, m in olist:
+                    c = self.cmanips([m])[0][0]
+                    gid = gids.setdefault((m[0], m[1], id(m[2])), len(gids))
+                    opts.append(DOpt(c, cost, gid))
+                    info.append(('%d:%s' % (P, name), cost))
+            pa = (DPoint * max(1, len(pts)))(*pts); oa = (DOpt * max(1, len(opts)))(*opts)
+            p = (pa, len(pts), oa, plist, info)
+            CStepper._plans[k] = p
+        return p
+
+    def stage_dfs(self, st, troop, plist, maxn, budget, memo, varr, vbase, on_leaf):
+        """molesearch.map_stage_dfs in C: on_leaf(state, S, names, cost) for each leaf that reaches troop and is not
+        marked 0 in varr (bytes per S from vbase; -1 = unknown). Returns the number of simulations."""
+        pa, npts, oa, _, info = self.plan(plist)
+        err = []
+
+        def cb(xp, S, depth, optp, cost):
+            if err:
+                return
+            try:
+                x = State.from_buffer_copy(xp.contents)
+                on_leaf(x, S, tuple(info[optp[a]][0] for a in range(depth)), depth, cost)
+            except BaseException as e:      # (ctypes would only print it)
+                err.append(e)
+        f = LEAF_CB(cb)
+        n = LIB.stage_dfs(C.byref(self.ctl.t), self.vals, self.first, len(self.vals), C.byref(st), troop, pa, npts, oa,
+                          maxn, budget, 1 if memo else 0, varr, vbase, len(varr), f)
+        if err:
+            raise err[0]
+        return n
 
     def battle(self, st, troop, S, L, happy=None):
         if happy is not None:

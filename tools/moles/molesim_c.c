@@ -253,3 +253,199 @@ int run_until(const Timeline *t, const double *values, long first, long len, Sta
     }
     return 0;
 }
+
+/* ---------------- the map stage search in C (2026-12-14), as molesearch.map_stage_dfs ----------------
+ * Depth first over the manip points in timeline order with prefix sharing, at most maxn manips, options of a
+ * point sorted by cost (pruned when cost > budget), and the memo of nodes (state, manips still taking effect,
+ * number of manips) -> cheapest cost. A leaf (every node: the run to the battle with the chosen manips) is
+ * passed to cb if it reaches `troop` and viable[S - vbase] is not 0 (-1 = not known yet: Python decides). */
+#include <stdlib.h>
+#include <stdint.h>
+
+#define DMAX 8
+typedef struct { int pos, start, count; } DPoint;
+typedef struct { Manip m; int cost, gid; } DOpt;
+typedef void (*leaf_cb)(State *x, long S, int depth, const int *opt, int cost);
+
+typedef struct { State s; int depth; int act[DMAX]; } MKey;
+
+typedef struct {
+    const Timeline *t; const double *values; long first, len;
+    int troop, maxn, budget, use_memo;
+    const DPoint *pts; int np; const DOpt *opts;
+    const signed char *viable; long vbase, vlen;
+    leaf_cb cb;
+    Manip chosen[DMAX]; int copt[DMAX];
+    long count;
+    MKey *keys; int *mcost; unsigned char *used; long cap, size;
+    uint64_t fp;
+} DCtx;
+
+/* suffix cache, one per process: the state when the last manip stopped taking effect -> the battle (troop,
+ * final state). Valid for one random number table (cleared when another one is used) and at most SMAX states
+ * (cleared when full: memory) */
+static State *skey, *sval; static int *sr; static unsigned char *sused; static long scap, ssize;
+static uint64_t sfp;     /* the random numbers' fingerprint the cache belongs to */
+
+/* fingerprint of the random numbers of a table (absolute indices 27000..33000 sampled: map 95 runs there; the
+ * tables of one seed agree on them whatever their first index) */
+static uint64_t vfingerprint(const double *values, long first, long len) {
+    uint64_t h = 1469598103934665603ULL;
+    for (long i = 27000; i < 33000; i += 97) {
+        long k = i - first;
+        double v = (k >= 0 && k < len) ? values[k] : -1.0;
+        const unsigned char *p = (const unsigned char *)&v;
+        for (int a = 0; a < 8; a++) { h ^= p[a]; h *= 1099511628211ULL; }
+    }
+    return h;
+}
+#define SMAX (1L << 20)
+
+long SUFFIX_HITS = 0, SUFFIX_MISSES = 0;
+int SUFFIX_ON = 1;
+void suffix_stats(long *h, long *m) { *h = SUFFIX_HITS; *m = SUFFIX_MISSES; }
+void set_suffix(int on) { SUFFIX_ON = on; }
+
+static uint64_t shash(const State *k) {
+    const unsigned char *p = (const unsigned char *)k;
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t a = 0; a < sizeof(State); a++) { h ^= p[a]; h *= 1099511628211ULL; }
+    return h;
+}
+
+static void sclear(void) {
+    free(skey); free(sval); free(sr); free(sused);
+    skey = sval = NULL; sr = NULL; sused = NULL; scap = ssize = 0;
+}
+
+static void sgrow(void) {
+    long ncap = scap ? scap * 2 : 1024;
+    State *nk = malloc(ncap * sizeof(State)), *nv = malloc(ncap * sizeof(State));
+    int *nr = malloc(ncap * sizeof(int)); unsigned char *nu = calloc(ncap, 1);
+    for (long a = 0; a < scap; a++) {
+        if (!sused[a]) continue;
+        long b = shash(&skey[a]) & (ncap - 1);
+        while (nu[b]) b = (b + 1) & (ncap - 1);
+        nu[b] = 1; nk[b] = skey[a]; nv[b] = sval[a]; nr[b] = sr[a];
+    }
+    free(skey); free(sval); free(sr); free(sused);
+    skey = nk; sval = nv; sr = nr; sused = nu; scap = ncap;
+}
+
+static uint64_t mhash(const MKey *k) {
+    const unsigned char *p = (const unsigned char *)k;
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t a = 0; a < sizeof(MKey); a++) { h ^= p[a]; h *= 1099511628211ULL; }
+    return h;
+}
+
+static void mgrow(DCtx *c) {
+    long ncap = c->cap ? c->cap * 2 : 1024;
+    MKey *nk = malloc(ncap * sizeof(MKey)); int *nc = malloc(ncap * sizeof(int));
+    unsigned char *nu = calloc(ncap, 1);
+    for (long a = 0; a < c->cap; a++) {
+        if (!c->used[a]) continue;
+        long b = mhash(&c->keys[a]) & (ncap - 1);
+        while (nu[b]) b = (b + 1) & (ncap - 1);
+        nu[b] = 1; nk[b] = c->keys[a]; nc[b] = c->mcost[a];
+    }
+    free(c->keys); free(c->mcost); free(c->used);
+    c->keys = nk; c->mcost = nc; c->used = nu; c->cap = ncap;
+}
+
+/* 1: skip the node (the same key was reached at no higher cost) */
+static int memo_check(DCtx *c, const MKey *k, int cost) {
+    if (2 * (c->size + 1) > c->cap) mgrow(c);
+    long b = mhash(k) & (c->cap - 1);
+    while (c->used[b]) {
+        if (memcmp(&c->keys[b], k, sizeof(MKey)) == 0) {
+            if (c->mcost[b] <= cost) return 1;
+            c->mcost[b] = cost;
+            return 0;
+        }
+        b = (b + 1) & (c->cap - 1);
+    }
+    c->used[b] = 1; c->keys[b] = *k; c->mcost[b] = cost; c->size++;
+    return 0;
+}
+
+static void dleaf(DCtx *c, const State *s, int depth, int cost) {
+    State x; memcpy(&x, s, sizeof(State));
+    int r;
+    c->count++;
+    if (SUFFIX_ON) {
+        /* run while a manip still takes effect (inserts at pos, overrides up to pos + reflen), then the rest of
+         * the run depends on the state only: cached */
+        int end = s->pos;
+        for (int a = 0; a < depth; a++) {
+            int e = c->chosen[a].pos + (c->chosen[a].reflen > 1 ? c->chosen[a].reflen : 1);
+            if (e > end) end = e;
+        }
+        r = run_manips_until(c->t, c->values, c->first, c->len, &x, c->chosen, depth, end);
+        if (!r && x.pos < c->t->n) {
+            if (c->fp != sfp || ssize >= SMAX) {
+                sclear(); sfp = c->fp;
+            }
+            if (2 * (ssize + 1) > scap) sgrow();
+            long b = shash(&x) & (scap - 1);
+            while (sused[b] && memcmp(&skey[b], &x, sizeof(State)) != 0) b = (b + 1) & (scap - 1);
+            if (sused[b]) {
+                SUFFIX_HITS++;
+                r = sr[b]; x = sval[b];
+            } else {
+                SUFFIX_MISSES++;
+                sused[b] = 1; skey[b] = x; ssize++;
+                r = run_manips_until(c->t, c->values, c->first, c->len, &x, c->chosen, 0, c->t->n);
+                sval[b] = x; sr[b] = r;
+            }
+        }
+    } else
+        r = run_manips_until(c->t, c->values, c->first, c->len, &x, c->chosen, depth, c->t->n);
+    if (r != c->troop) return;
+    long S = x.i;
+    long k = S - c->vbase;
+    if (k >= 0 && k < c->vlen && c->viable[k] == 0) return;
+    c->cb(&x, S, depth, c->copt, cost);
+}
+
+static void ddfs(DCtx *c, const State *s, int i0, int depth, int cost) {
+    if (c->use_memo) {
+        MKey k; memset(&k, 0, sizeof(k));
+        memcpy(&k.s, s, sizeof(State));
+        k.depth = depth;
+        int na = 0;
+        for (int a = 0; a < DMAX; a++) k.act[a] = -1;
+        for (int a = 0; a < depth; a++) {
+            const Manip *m = &c->chosen[a];
+            if (m->pos + m->reflen > s->pos || m->pos >= s->pos) k.act[na++] = c->opts[c->copt[a]].gid;
+        }
+        if (memo_check(c, &k, cost)) return;
+    }
+    dleaf(c, s, depth, cost);
+    if (depth >= c->maxn) return;
+    State cur; memcpy(&cur, s, sizeof(State));
+    for (int j = i0; j < c->np; j++) {
+        int pos = c->pts[j].pos;
+        if (cur.pos > pos) continue;
+        if (run_manips_until(c->t, c->values, c->first, c->len, &cur, c->chosen, depth, pos)) return;
+        for (int o = c->pts[j].start; o < c->pts[j].start + c->pts[j].count; o++) {
+            if (cost + c->opts[o].cost > c->budget) break;
+            c->chosen[depth] = c->opts[o].m; c->copt[depth] = o;
+            ddfs(c, &cur, j + 1, depth + 1, cost + c->opts[o].cost);
+        }
+    }
+}
+
+/* returns the number of simulations to the battle (leaves) */
+long stage_dfs(const Timeline *t, const double *values, long first, long len, const State *st, int troop,
+               const DPoint *pts, int np, const DOpt *opts, int maxn, int budget, int use_memo,
+               const signed char *viable, long vbase, long vlen, leaf_cb cb) {
+    DCtx c; memset(&c, 0, sizeof(c));
+    c.t = t; c.values = values; c.first = first; c.len = len; c.troop = troop; c.maxn = maxn > DMAX ? DMAX : maxn;
+    c.budget = budget; c.use_memo = use_memo; c.pts = pts; c.np = np; c.opts = opts;
+    c.viable = viable; c.vbase = vbase; c.vlen = vlen; c.cb = cb;
+    c.fp = vfingerprint(values, first, len);
+    if (budget >= 0) ddfs(&c, st, 0, 0, 0);
+    free(c.keys); free(c.mcost); free(c.used);
+    return c.count;
+}
