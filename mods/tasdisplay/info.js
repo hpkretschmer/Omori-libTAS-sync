@@ -9,12 +9,20 @@
 //                                                 mouse, destination)
 //   front ev 12 action  here ev 5 touch           (events in front of and
 //                                                 under the player, trigger)
+//   control yes / control no (event 12 running)   (whether the player can
+//                                                 move and interact now:
+//                                                 Game_Player.canMove with
+//                                                 the game's plugins, an
+//                                                 active map scene, no
+//                                                 transfer; else the reason)
 //   #1001 4  #1002 1  #1003 2  S1607 off          (temporary variables)
 //   Scene_Map  lag 37 here, 712 total             (lag: frames of libTAS in
 //                                                 which the scene did not
 //                                                 update, e.g. while it
 //                                                 prepares)
 // In battles: the turn, instead of the map lines.
+// INFO_LOG=file: logs each change of the control line ("frame F control ..."),
+// F the libTAS frame.
 //=============================================================================
 
 (function() {
@@ -48,8 +56,17 @@
      * that it holds back while files load are not frames of libTAS) */
     var afterFrame = window.__libtasAfterFrame;
     var haveFrames = false;
+    var log = TasDisplay.logger('INFO_LOG');
+    var lastControl = null;
     window.__libtasAfterFrame = function(frame) {
         haveFrames = true;
+        if (log.enabled && window.Scene_Map && SceneManager._scene instanceof Scene_Map && window.$gamePlayer) {
+            var c = controlText();
+            if (c !== lastControl) {
+                lastControl = c;
+                log('frame ' + frame + ' ' + c);
+            }
+        }
         var scene = SceneManager._scene;
         if (scene !== lagScene) {
             lagScene = scene;
@@ -88,6 +105,41 @@
         return String(value);
     }
 
+    /* Whether the player has control (can move and interact) and, if not, why: the conditions under which
+     * Scene_Map.updateMain passes an active scene to Game_Player.update and moveByInput/triggerAction run
+     * (Game_Player.canMove includes the plugins' changes: character tag, stop movement, region events) */
+    function controlText() {
+        var scene = SceneManager._scene;
+        var p = $gamePlayer;
+        var why = [];
+        if (SceneManager.isSceneChanging() || !scene.isActive())
+            why.push('scene not active');
+        if (p.isTransferring())
+            why.push('transfer');
+        var can = false;
+        try { can = p.canMove(); } catch (e) { why.push('canMove error'); }
+        if (!can) {
+            if ($gameMap.isEventRunning()) {
+                var it = $gameMap._interpreter;
+                var id = it && it.eventId ? it.eventId() : 0;
+                why.push(id ? 'event ' + id + ' running' : 'common event running');
+            }
+            if ($gameMessage.isBusy())
+                why.push('message');
+            if (p.isMoveRouteForcing())
+                why.push('move route');
+            if (p.areFollowersGathering())
+                why.push('followers gathering');
+            if (scene._mapCharacterTag && scene._mapCharacterTag.opacity > 0)
+                why.push('character tag');
+            if ($gameTemp.isStopMapPlayerMovement && $gameTemp.isStopMapPlayerMovement())
+                why.push('movement stopped');
+            if (!why.length)
+                why.push('canMove false');
+        }
+        return why.length ? 'control no (' + why.join(', ') + ')' : 'control yes';
+    }
+
     function mapLines() {
         var lines = [];
         var id = $gameMap.mapId();
@@ -108,6 +160,8 @@
 
         var dest = $gameTemp.isDestinationValid() ? $gameTemp.destinationX() + ',' + $gameTemp.destinationY() : '-';
         lines.push('click ' + (clickedTile ? clickedTile.x + ',' + clickedTile.y : '-') + '  dest ' + dest);
+
+        lines.push(controlText());
 
         if (window.$dataMap) {
             var d = p.direction();
