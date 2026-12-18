@@ -2,7 +2,7 @@
     "id": "tasdisplay",
     "name": "TAS Display",
     "description": "Shows information for TASing: general information, RNG calls with their sources and prediction, timers, changed switches and variables, and battle forecasts. The digit keys 1-5 toggle them, 0 toggles all.",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "files": {
         "plugins": [
             "tas_display.js",

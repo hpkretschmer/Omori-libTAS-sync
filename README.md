@@ -148,7 +148,7 @@ With the environment variable `CHANGE_LOG` set to a file path, every change is w
 
 ### Battle forecast (key 5)
 
-Shows in battles, at the bottom left, what the random numbers will do to an action, from the values that the RNG tracer predicts (also while the RNG tracer is hidden).
+Shows in battles, at the bottom left, what the random numbers will do to an action, from the values that the RNG tracer predicts (also while the RNG tracer is hidden). Without a prediction (without libTAS, or before the first random number of the game), it still shows the chances and the damage ranges, without the outcomes, and a line `no outcomes: ...` with the reason.
 
 While an action runs, from its start until its end, it shows for each target, in the order the game rolls them, the chances, the minimum and maximum damage with and without a critical hit, and the outcome at the index of the random number where its rolls start:
 

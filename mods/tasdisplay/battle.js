@@ -8,7 +8,9 @@
 //
 // It uses the prediction of the RNG tracer component, which predicts
 // Math.random from the seed that the libTAS fork gives V8 (also while the
-// RNG tracer is hidden).
+// RNG tracer is hidden). Without a prediction (e.g. without libTAS, or
+// before the first random number), the chances and damage ranges are still
+// shown, without the outcomes, and a line says why ("no outcomes: ...").
 //
 // While an action runs (from its start until its end), each line is the
 // outcome for one target, in the order the game rolls them, e.g.
@@ -473,16 +475,18 @@
     // Display
     //-------------------------------------------------------------------------
 
-    /* Lines for the running action: the outcome on each target in turn */
+    /* Lines for the running action: the outcome on each target in turn
+     * (only the chances and damage without a prediction, rng null) */
     function runningLines(rng) {
         var lines = [];
         var action = running.action;
-        var rolls = new Rolls(rng.nextIndex());
+        var rolls = rng ? new Rolls(rng.nextIndex()) : null;
         running.targets.forEach(function(target) {
-            var index = rolls.index;
-            var o = outcome(action, target, rolls);
             lines.push(actionTitle(action) + ' > ' + targetText(target) + '  ' + statsText(action, target));
-            lines.push('  #' + index + '  ' + outcomeText(o));
+            if (rolls) {
+                var index = rolls.index;
+                lines.push('  #' + index + '  ' + outcomeText(outcome(action, target, rolls)));
+            }
         });
         return lines;
     }
@@ -501,16 +505,19 @@
     }
 
     /* Lines while choosing a command: the outcome on each possible target,
-     * if the action started at each of the next random numbers */
+     * if the action started at each of the next random numbers (only the
+     * chances and damage without a prediction, rng null) */
     function inputLines(rng) {
         var action = inputAction();
         if (!action || !action.item())
             return [];
         var targets = action.isForOpponent() ? action.opponentsUnit().aliveMembers() : action.friendsUnit().aliveMembers();
         var lines = [];
-        var index = rng.nextIndex();
+        var index = rng ? rng.nextIndex() : 0;
         targets.forEach(function(target) {
             lines.push(actionTitle(action) + ' > ' + targetText(target) + '  ' + statsText(action, target));
+            if (!rng)
+                return;
             var outcomes = [];
             for (var k = 0; k < OFFSETS; k++)
                 outcomes.push(shortText(outcome(action, target, new Rolls(index + k))));
@@ -528,11 +535,12 @@
     function frameLines() {
         if (!inBattle())
             return [];
+        /* Without a prediction (e.g. without libTAS), the chances and the
+         * damage ranges are still shown, without the outcomes */
         var rng = tracer();
-        if (!rng)
-            return ['battle forecast: no RNG tracer'];
-        if (rng.status())
-            return ['battle forecast: ' + rng.status()];
+        var missing = !rng ? 'no RNG tracer' : rng.status();
+        if (missing)
+            rng = null;
         var lines;
         try {
             if (running && running.targets.length > 0)
@@ -551,6 +559,8 @@
         } catch (e) {
             lines = ['battle forecast: ' + e.message];
         }
+        if (missing && lines.length)
+            lines.push('no outcomes: ' + missing);
         if (wrongText && frameCount < wrongUntil)
             lines.push(wrongText);
         return lines;
