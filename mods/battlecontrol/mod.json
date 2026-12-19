@@ -1,0 +1,16 @@
+{
+    "id": "battlecontrol",
+    "name": "Battle Control",
+    "description": "For testing battle routes: choose each action's outcome (enemy skill and target, hit, miss, evasion, critical hit, exact damage) from what the game can actually do. B turns it on; the battle then waits before each action. Not for movies: it changes the battles.",
+    "version": "1.0.0",
+    "files": {
+        "plugins": [
+            "battlecontrol.js"
+        ],
+        "text": [],
+        "data": [],
+        "maps": [],
+        "assets": [],
+        "exec": []
+    }
+}

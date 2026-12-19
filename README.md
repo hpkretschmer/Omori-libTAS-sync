@@ -214,11 +214,39 @@ The search is depth first over the textboxes of each map stage, so that the comb
 
 The simulation is exact for the movie it was made from (the any% movie of 2026-12-07): the three butterflies on map 95 (events 4, 8 and 12, which move at random) are simulated frame by frame, the encounter counter and the fights call by call, and the result was checked in the game, also with other seeds' random numbers. The data comes from runs of that movie with [`tools/moles/walkprobe`](tools/moles/walkprobe) (a test mod that logs the butterflies, the textboxes and the fights) and from savestate variants of every textbox (completed 1 to 10 frames later, the later presses delayed, or the press cleared): `base.tl.json` (the map's frames), `manips.json` and `manips2.json` (what each manip adds, where the movie stays in sync; `manips2.json` with the later presses), `tables.json` (every attack's damage table), `seg92.json` and `post92.json` (map 92 after the BOSS fight). When the movie changes before the SAD fight, they have to be made again. The map simulation runs in C (`molesim_c.c`, built with gcc on first use; `--engine python` for the Python version).
 
-## Best-case damage (Max Crit)
+## Choosing battle outcomes (Battle Control)
 
-[`mods/maxcrit`](mods/maxcrit) is a OneLoader mod for testing damage routes: every action of a party member on an enemy is a critical hit (if its skill can crit) and rolls the highest damage variance. Zip `mod.json` and `maxcrit.js` into `www/mods/maxcrit.zip` and enable "Max Crit" (disable it again for the real movie: movies made with it don't sync without it).
+[`mods/battlecontrol`](mods/battlecontrol) is a OneLoader mod for testing battle routes: it lets you plan what each action does, from what the game can actually do. Zip `mod.json` and `battlecontrol.js` into `www/mods/battlecontrol.zip` and enable "Battle Control" (disable it for the real movie: movies made with it don't sync without it).
 
-The game still makes the same random calls (the critical roll and both variance rolls happen, only their results are ignored), so enemy actions use the same random numbers as without the mod until the higher damage changes the battle. It forces the critical hit in damage step 6 of YEP_DamageCore (`modifyCritical`) and the variance in `applyVariance`. Misses and evasions stay. With the environment variable `MAXCRIT_HIT=1` the party's actions on enemies also always hit and are never evaded, which shifts later random numbers when an action would have missed. Not changed: enemies' actions, actions on party members, and damage formulas that roll their own random numbers. The battle forecast (key 5) shows the forced damage as its ranges and reports hits that would not have been critical as wrong forecasts.
+The battle never waits for it: you plan while the battle runs (e.g. while choosing commands, or during the previous action's animation), and the plan is used when the game makes the decision. The keys are not used by the game and only need frames that happen anyway (also together with the game's inputs), so planning doesn't change the frame counts: with plans made during the Download Window fight, the battle's random calls happened on the same frames as without the mod.
+
+In battle, **B** turns it on (or `BATTLE_CONTROL=1` from the start). A box shows one battler's next action:
+
+```
+BATTLE CONTROL  I/K line  J/L option  U/O 10 options  N natural  C clear all  B off
+  who: KEL (next)   (3/5)
+  action: natural   (1/2)
+> DOWNLOAD WINDOW (HP 579/600): HIT 12   (3/14)
+      1 natural
+      2 HIT 11
+    > 3 HIT 12
+      4 HIT 13
+      ...
+plan KEL: DOWNLOAD WINDOW HIT 12
+```
+
+- **I / K** choose the line, **J / L** the option, **U / O** go 10 options back or forward, **N** sets the line back to natural, **C** clears all plans. Shift and Ctrl are not used: with the Enable Debugger mod, YEP_Debugger multiplies damage by 10 or 100 while they are held (also real hits), so the options are computed without that. Each line shows its chosen option; the options of the selected line are listed below it, up to 10 around the chosen one.
+- **who**: the battler; after each action the box switches to the battler who acts next.
+- **action**: for an enemy, each skill and target list its AI can choose now (with its HP, states, the turn count, switches, ...); for a party member, its chosen action, with the targets if the game picks them at random.
+- One line per target: `natural` (the random numbers decide) or an outcome: `REFLECTED`, `COUNTERED`, `MISS`, `EVADED`, `HIT n`, `CRIT n` (HP damage, `+nJ` for the JUICE a SAD target loses; `JUICE-n` / `JUICE+n` for skills and items that take or give JUICE), each only if its chance isn't 0 (or, for avoiding it, 100%).
+
+The options are computed from the battle as it is, and again when the game decides (the enemy's AI when it acts, the outcome when the action hits the target). A plan is used if it is still possible then; if an earlier action made it impossible (e.g. by changing HP or states), the game decides, and the box says so. A plan is for the battler's next action and is cleared after it.
+
+The options come from the game's own code, run with chosen values for `Math.random`, so only what some random numbers make the game do is listed. For enemy actions, the AI (YEP Battle AI Core's `<AI Priority>` list, or the database ratings) and the target choice are run with values covering both sides of every chance and each index of a random pick from up to 12, without using the game's random numbers. For the outcomes, the rolls of `BattleManager.invokeAction` and `Game_Action.apply` (reflection, counter attack, hit, evasion, critical hit, the two variance rolls) are set, and the damage of each variance value is computed with the game's functions; equal damages are one option. When a plan is used, the chosen values replace the results of the game's own `Math.random` calls, which are still made, so the random numbers after the action are as without the mod, apart from what the different outcome changes.
+
+Not controlled: damage formulas that change the game (`HIT ?`, without a choice of damage), the random numbers of added states and debuffs, and forced actions (battle events).
+
+With `BATTLE_CONTROL_LOG` set to a file, each used plan is written to it with the options at that moment, and each planned outcome with the result (`WRONG` if the game did something else). Checked: in a battle, for all 762 enemies with an AI list, 1000 runs of each one's AI with random numbers all gave one of its listed options, and random rolls of up to 3 of its skills on each party member always gave a listed outcome; planned outcomes and enemy actions came out as planned.
 
 ## In-game savestates (TAS Snap)
 libTAS savestates only live as long as the game process, so working on a part of the TAS late in the game means replaying the movie up to it each time. The TAS Snap mod ([`mods/tassnap`](mods/tassnap)) saves the game's own state at each map transfer of the TAS, and a short test movie starts the game from such a state instead: it boots, goes straight to the map of the transfer and plays on from there like the full movie. When the test movie is done, [`tools/tassnap.py`](tools/tassnap.py) copies its inputs into the full movie, at the right frames.
