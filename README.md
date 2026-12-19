@@ -37,7 +37,7 @@ Earlier versions of the script, for loading it from `index.html`, are in the [re
 
 ## TAS display mod
 
-[`mods/tasdisplay`](mods/tasdisplay) is a OneLoader mod that shows information for TASing on top of the game, in boxes with a monospace font. It has five components, which the digit keys show and hide:
+[`mods/tasdisplay`](mods/tasdisplay) is a OneLoader mod that shows information for TASing on top of the game, in boxes with a monospace font. It has six components, which the digit keys show and hide:
 
 | Key | Component | Place |
 |---|---|---|
@@ -46,12 +46,13 @@ Earlier versions of the script, for loading it from `index.html`, are in the [re
 | 3 | timers | top left, below the general information |
 | 4 | changes of switches and variables | bottom left |
 | 5 | battle forecast | bottom left, above the changes |
+| 6 | see-through fades | top left, below the timers |
 
-**0** shows or hides all of them. After a key, the keys are shown for 3 seconds, with the shown components in brackets. The keys are inputs of the game, so they are recorded in the movie, and loading a savestate also restores which components are shown. The game does not use the digit keys, except to type a name. The environment variable `TAS_DISPLAY` sets the components that are shown at first, e.g. `TAS_DISPLAY=info,rng` (default: all; names `info`, `rng`, `timers`, `changes`, `battle`).
+**0** shows or hides all of them. After a key, the keys are shown for 3 seconds, with the shown components in brackets. The keys are inputs of the game, so they are recorded in the movie, and loading a savestate also restores which components are shown. The game does not use the digit keys, except to type a name. The environment variable `TAS_DISPLAY` sets the components that are shown at first, e.g. `TAS_DISPLAY=info,rng` (default: all; names `info`, `rng`, `timers`, `changes`, `battle`, `fades`).
 
 The boxes stay clear of the on-screen display of libTAS: the frame counter and the menu bar at the top left, RAM watches at the top right, the inputs at the bottom left and the messages at the bottom right (80 pixels of the window at the top, 50 at the bottom).
 
-To install it, zip the files of the folder (`mod.json` and the `.js` files) into `www/mods/tasdisplay.zip`, and enable "TAS Display" in OneLoader's mod list (the change applies when the game restarts). It replaces the separate RNG tracer, timer display, battle forecast and change tracker mods of earlier versions of this repository, and shows what the Temporary Variable Displayer mod shows, so those should be disabled. It does not change the random numbers or anything in the game (except the RNG tracer's Shift+G), so movies sync with and without it.
+To install it, zip the files of the folder (`mod.json` and the `.js` files) into `www/mods/tasdisplay.zip`, and enable "TAS Display" in OneLoader's mod list (the change applies when the game restarts). It replaces the separate RNG tracer, timer display, battle forecast and change tracker mods of earlier versions of this repository, and shows what the Temporary Variable Displayer mod shows, so those should be disabled. It does not change the random numbers or anything in the game (except the RNG tracer's Shift+G; the see-through fades only change how fades are drawn), so movies sync with and without it.
 
 ### General information (key 1)
 
@@ -164,6 +165,12 @@ While a command is chosen, the action has not started, so it shows the outcome i
 The rolls are those of the game: magic reflection and counter attack (`BattleManager.invokeAction` of YEP_BattleEngineCore), hit, evasion and critical hit (`Game_Action.apply`), the damage (`Game_Action.makeDamageValue` with its variance), then one random number per state to add or remove and per debuff of the skill. The damage is computed by the game's own functions (so with emotions, elements, states and the damage steps of YEP_DamageCore), with `Math.random` returning the predicted values and a copy of the target's result. Damage formulas that change the game, e.g. `$gameVariables.setValue(...)`, are not run: their damage shows as `?`.
 
 After an action hits a target, it compares the forecast with the result, and shows a wrong forecast (`forecast was ..., result ...`). With the environment variable `BATTLE_LOG` set to a file path, each hit target is written to that file with the forecast and the result, and so is the forecast while commands are chosen.
+
+### See-through fades (key 6)
+
+For glitches that keep a fade from ending, or to see what happens during one: while this component is on (like the others, it is on at first), screen fades are drawn at 50% of their strength (`FADE_OPACITY=30` for 30%, `0` hides them). That covers the screen brightness (Fadeout/Fadein Screen, e.g. the fade from black when entering map 194 the first time), the fades of scenes (transfers with a black or white fade) and the screen tint (Tint Screen; OMORI's white transfer fade tints to 255,255,255, e.g. from map 198 to 211): the tint's red, green and blue are scaled, its gray is not. Pictures used as overlays and screen flashes are not changed. While a fade is active, the box shows it, e.g. `fade: brightness 0/255, tint 255,255,255,0 (shown at 50%)`.
+
+Only the drawing changes: the game's brightness, tint and fade opacity keep their values, so movies sync with and without it.
 
 ## Seeds for the BOSS fight
 

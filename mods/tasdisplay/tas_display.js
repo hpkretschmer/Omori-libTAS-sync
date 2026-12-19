@@ -8,14 +8,15 @@
 //   3  timers (waits of events, move routes, the screen, messages, battles)
 //   4  changes (switches, variables and self switches, with their sources)
 //   5  battle forecast (hit, crit and damage of actions)
+//   6  see-through fades (draws screen fades at part of their strength)
 // The digit keys toggle the components, 0 toggles all of them. The keys are
 // inputs of the game, so they are recorded in the movie, and loading a
 // savestate also restores which components are shown. The game does not
 // use the digit keys, except to type a name.
 //
 // The environment variable TAS_DISPLAY sets which components are shown at
-// first, e.g. "info,rng,timers" (default: all), by their names: info, rng,
-// timers, changes, battle.
+// first, e.g. "info,rng,timers" (default: all), by their names:
+// info, rng, timers, changes, battle, fades.
 //
 // The boxes stay clear of the on-screen display of libTAS: the frame
 // counter (top left), RAM watches (top right), inputs (bottom left) and
@@ -24,8 +25,9 @@
 // This file has what the components share: the frame update, the layout,
 // the hotkeys, files, and the names of the sources of changes ("ev
 // 12,1,23", "CE 104,7", ...). The mod only reads the game (except the
-// hotkey of the RNG tracer that calls Math.random, Shift+G), so movies sync
-// with and without it.
+// hotkey of the RNG tracer that calls Math.random, Shift+G; the see-through
+// fades only change how fades are drawn), so movies sync with and without
+// it.
 //=============================================================================
 
 window.TasDisplay = (function() {
