@@ -344,6 +344,11 @@ window.TasDisplay = (function() {
         style.background = 'rgba(0, 0, 0, 0.6)';
         style.padding = '2px 4px';
         style.overflow = 'hidden';
+        /* Not wider than its area: long lines are cut at the right end
+         * (a right-aligned box would otherwise lose the start of its lines) */
+        style.maxWidth = '100%';
+        style.boxSizing = 'border-box';
+        style.textOverflow = 'ellipsis';
         style.flexShrink = '0';
         box.shownText = null;
         return box;
