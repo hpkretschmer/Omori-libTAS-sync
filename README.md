@@ -235,10 +235,12 @@ BATTLE CONTROL  I/K line  J/L option  U/O 10 options  N natural  C clear all  B 
 plan KEL: DOWNLOAD WINDOW HIT 12
 ```
 
-- **I / K** choose the line, **J / L** the option, **U / O** go 10 options back or forward, **N** sets the line back to natural, **C** clears all plans. Shift and Ctrl are not used: with the Enable Debugger mod, YEP_Debugger multiplies damage by 10 or 100 while they are held (also real hits), so the options are computed without that. Each line shows its chosen option; the options of the selected line are listed below it, up to 10 around the chosen one.
+- **I / K** choose the line, **J / L** the option, **U / O** go 10 options back or forward (the lists wrap around, so J on the first option goes to the last), **N** sets the line back to natural, **C** clears all plans. Shift and Ctrl are not used: with the Enable Debugger mod, YEP_Debugger multiplies damage by 10 or 100 while they are held (also real hits), so the options are computed without that. Each line shows its chosen option; the options of the selected line are listed below it, up to 10 around the chosen one.
 - **who**: the battler; after each action the box switches to the battler who acts next.
 - **action**: for an enemy, each skill and target list its AI can choose now (with its HP, states, the turn count, switches, ...); for a party member, its chosen action, with the targets if the game picks them at random.
 - One line per target: `natural` (the random numbers decide) or an outcome: `REFLECTED`, `COUNTERED`, `MISS`, `EVADED`, `HIT n`, `CRIT n` (HP damage, `+nJ` for the JUICE a SAD target loses; `JUICE-n` / `JUICE+n` for skills and items that take or give JUICE), each only if its chance isn't 0 (or, for avoiding it, 100%).
+
+**Follow-ups**: a follow-up (ATTACK AGAIN, TRIP, RELEASE ENERGY, LOOK AT ..., PASS TO ..., CALL ...) is queued as the battler's next action while its attack plays, and the box switches to it. Its `... CHECK` skill deals no damage: its common event forces the real follow-up, of level 1, 2 or 3 depending on switches 994 and 1021. The box names that skill (`follow-up: ATTACK AGAIN (2) (forced by ATTACK AGAIN CHECK)`), and its target lines are that skill's outcomes, which the plan sets when the forced follow-up hits.
 
 The options are computed from the battle as it is, and again when the game decides (the enemy's AI when it acts, the outcome when the action hits the target). A plan is used if it is still possible then; if an earlier action made it impossible (e.g. by changing HP or states), the game decides, and the box says so. A plan is for the battler's next action and is cleared after it.
 

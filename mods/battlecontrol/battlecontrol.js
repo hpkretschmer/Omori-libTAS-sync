@@ -18,6 +18,12 @@
 //            damage, +nJ for the JUICE that a SAD target loses; JUICE-n or
 //            JUICE+n for skills and items that take or give JUICE), each
 //            only if possible
+// Follow-ups: their CHECK skill (e.g. ATTACK AGAIN CHECK) deals no damage;
+// its common event forces the real follow-up (e.g. ATTACK AGAIN (2), chosen
+// by switches). The box shows that skill and its outcomes, and the plan is
+// used when the forced follow-up hits. A follow-up queued during an attack
+// is the acting battler's next action, and the box switches to it.
+//
 // The options are computed from the battle as it is now, and again when the
 // game decides: the enemy's AI when it acts, the outcome when the action
 // hits the target. A plan is used if it is still possible then (an earlier
@@ -29,8 +35,9 @@
 // also together with the game's inputs):
 //   B        control on/off (in battle)
 //   I / K    previous / next line
-//   J / L    previous / next option
-//   U / O    10 options back / forward
+//   J / L    previous / next option (the lists wrap around: J on the first
+//            option goes to the last)
+//   U / O    10 options back / forward (also wrapping around)
 //   N        natural (the line's first option)
 //   C        clear all plans
 // (Shift and Ctrl are not used: with the Enable Debugger mod, YEP_Debugger
@@ -537,11 +544,74 @@
     }
 
     //-------------------------------------------------------------------------
+    // Follow-ups: the CHECK skills of OMORI's follow-ups (ATTACK AGAIN CHECK,
+    // ...) deal no damage; their common event forces the real follow-up
+    // (e.g. ATTACK AGAIN (2)), chosen by switches. The plan is for that one.
+    //-------------------------------------------------------------------------
+
+    /* The common events an item runs: its effects, and "common event: N"
+     * in its action sequences */
+    function commonEventsOf(item) {
+        var ids = [];
+        item.effects.forEach(function(e) {
+            if (e.code === Game_Action.EFFECT_COMMON_EVENT)
+                ids.push(e.dataId);
+        });
+        var re = /common event:\s*(\d+)/gi;
+        var m;
+        while ((m = re.exec(item.note || '')))
+            ids.push(parseInt(m[1], 10));
+        return ids;
+    }
+
+    /* The skill that the item's common event forces on `subject` now, or
+     * null: its commands are followed with the current switches (only
+     * switch conditions are understood; anything else gives null) */
+    function forcedSkillOf(item, subject) {
+        if (!item || !DataManager.isSkill(item) || !subject.isActor())
+            return null;
+        var ids = commonEventsOf(item);
+        for (var k = 0; k < ids.length; k++) {
+            var ce = $dataCommonEvents[ids[k]];
+            if (!ce)
+                continue;
+            var list = ce.list;
+            var skipTo = function(i, codes) {
+                var indent = list[i].indent;
+                for (var j = i + 1; j < list.length; j++) {
+                    if (list[j].indent === indent && codes.indexOf(list[j].code) >= 0)
+                        return j;
+                }
+                return list.length;
+            };
+            for (var i = 0; i < list.length; i++) {
+                var c = list[i];
+                var p = c.parameters;
+                if (c.code === 111) {
+                    if (p[0] !== 0)
+                        return null;
+                    if ($gameSwitches.value(p[1]) !== (p[2] === 0))
+                        i = skipTo(i, [411, 412]);
+                } else if (c.code === 411) {
+                    i = skipTo(i, [412]);
+                } else if (c.code === 339) {
+                    if (p[0] === 1 && p[1] === subject.actorId() && $dataSkills[p[2]])
+                        return $dataSkills[p[2]];
+                } else if (c.code === 115 || c.code === 119) {
+                    break;
+                }
+            }
+        }
+        return null;
+    }
+
+    //-------------------------------------------------------------------------
     // The view: the lines of the shown battler, computed again when the
     // battle changes
     //-------------------------------------------------------------------------
 
-    var view = { battler: null, line: 1, signature: '', lines: [] };
+    /* auto: the shown battler follows who acts next (until J/L on who) */
+    var view = { battler: null, line: 1, signature: '', lines: [], auto: true };
 
     function members() {
         return $gameParty.battleMembers().concat($gameTroop.members()).filter(function(b) {
@@ -661,8 +731,20 @@
                     targets.push(t);
             });
         });
+        /* A follow-up: the outcomes of the skill its common event forces */
+        var outcomeOption = targetOptions[0];
+        var follow = forcedSkillOf(targetOptions[0].isSkill ? $dataSkills[targetOptions[0].itemId] : null, battler);
+        if (follow) {
+            outcomeOption = { itemId: follow.id, isSkill: true };
+            var followAction = optionAction(battler, outcomeOption);
+            if (!followAction.isForOne()) {
+                targets = withRandom(virtualSource([], 0), function() { return followAction.makeTargets(); })
+                    .filter(function(t, i, a) { return a.indexOf(t) === i; });
+            }
+            lines.push({ kind: 'info', title: 'follow-up: ' + follow.name + ' (forced by ' + targetOptions[0].label.split(' > ')[0] + ')', options: [] });
+        }
         targets.forEach(function(target) {
-            var outcomes = [{ label: 'natural' }].concat(cachedTargetOutcomes(battler, targetOptions[0], target));
+            var outcomes = [{ label: 'natural' }].concat(cachedTargetOutcomes(battler, outcomeOption, target));
             var line = { kind: 'target', title: targetTitle(target), target: target, options: outcomes, index: 0 };
             var planned = plan && plan.outcomes[battlerKey(target)];
             if (planned) {
@@ -682,6 +764,13 @@
             return;
         if (view.battler && (!view.battler.isAlive() || members().indexOf(view.battler) < 0))
             view.battler = null;
+        if (view.auto) {
+            var next = nextSubject();
+            if (next && next !== view.battler) {
+                view.battler = next;
+                view.line = 1;
+            }
+        }
         if (!view.battler)
             view.battler = nextSubject() || members()[0] || null;
         var signature = battleSignature();
@@ -702,6 +791,12 @@
         var bm = BattleManager;
         if (bm._phase === 'input' || bm._phase === 'start' || !bm._actionBattlers)
             return bm.actor ? (bm.actor() || null) : null;
+        /* The acting battler's next action, e.g. a follow-up queued during
+         * its attack */
+        var subject = bm._subject;
+        if (subject && subject.isAlive() && subject.currentAction && itemOf(subject.currentAction()) &&
+            !subject.currentAction()._battleControlDone)
+            return subject;
         var performed = bm._performedBattlers || [];
         var list = bm._actionBattlers.filter(function(b) {
             return performed.indexOf(b) < 0 && b.isAlive() && b !== bm._subject;
@@ -756,7 +851,14 @@
         var option = options[(autoCount * (2 * AUTO + 1)) % options.length];
         var plan = { action: option.key, actionLabel: option.label, outcomes: {} };
         var action = optionAction(subject, option);
-        option.targets.forEach(function(target, k) {
+        var follow = forcedSkillOf(action.item(), subject);
+        var targets = option.targets;
+        if (follow) {
+            action = optionAction(subject, { itemId: follow.id, isSkill: true });
+            if (!action.isForOne())
+                targets = withRandom(virtualSource([], 0), function() { return action.makeTargets(); });
+        }
+        targets.forEach(function(target, k) {
             var outcomes = targetOutcomes(action, target);
             if (outcomes.length) {
                 autoCount++;
@@ -771,7 +873,8 @@
         if (AUTO)
             autoPlan(subject);
         var plan = planOf(subject, false);
-        running = { subject: subject, outcomes: plan ? plan.outcomes : {} };
+        var follow = forcedSkillOf(itemOf(action), subject);
+        running = { subject: subject, outcomes: plan ? plan.outcomes : {}, followUp: follow ? follow.id : null };
         if (!plan || !plan.action)
             return;
         checkCache();
@@ -866,10 +969,13 @@
         var label = enabled && running && running.subject === subject ? running.outcomes[battlerKey(target)] : null;
         if (!label || !this._action)
             return invokeAction.apply(this, arguments);
+        /* A follow-up's CHECK skill: the plan is for the forced follow-up */
+        if (running.followUp && this._action.item() && this._action.item().id !== running.followUp)
+            return invokeAction.apply(this, arguments);
         checkCache();
         var item = this._action.item();
         var outcomes = cachedTargetOutcomes(subject, { itemId: item.id, isSkill: DataManager.isSkill(item) }, target, this._action);
-        log('outcome: ' + battlerName(subject) + ' > ' + battlerName(target) + ': ' +
+        log('outcome: ' + battlerName(subject) + ' ' + item.name + ' > ' + battlerName(target) + ': ' +
             outcomes.map(function(o) { return o.label === label ? '[' + o.label + ']' : o.label; }).join(' | '));
         var chosen = outcomes.find(function(o) { return o.label === label; });
         if (!chosen) {
@@ -891,13 +997,19 @@
     /* After an action: show the battler who acts next */
     var endAction = BattleManager.endAction;
     BattleManager.endAction = function() {
+        /* The end of a forced action (a follow-up forced by its CHECK skill)
+         * is not the end of the planned action */
+        var forced = !!this._processingForcedAction;
         var value = endAction.apply(this, arguments);
+        if (forced)
+            return value;
         running = null;
         var next = nextSubject();
         if (next) {
             view.battler = next;
             view.line = 1;
         }
+        view.auto = true;
         return value;
     };
 
@@ -912,7 +1024,7 @@
     BattleManager.setup = function() {
         plans = new Map();
         running = null;
-        view = { battler: null, line: 1, signature: '', lines: [] };
+        view = { battler: null, line: 1, signature: '', lines: [], auto: true };
         return setupBattle.apply(this, arguments);
     };
 
@@ -957,7 +1069,9 @@
                 if (!line || !line.options.length)
                     return;
                 step = { 74: -1, 76: 1, 85: -10, 79: 10 }[code];
-                line.index = Math.max(0, Math.min(line.options.length - 1, line.index + step));
+                /* Wrap around: J from the first option goes to the last */
+                var count = line.options.length;
+                line.index = ((line.index + step) % count + count) % count;
                 break;
             case KEY.clear:
                 plans = new Map();
@@ -975,6 +1089,7 @@
         }
         if (line.kind === 'who') {
             view.battler = line.options[line.index].battler;
+            view.auto = false;
         } else {
             storeLine(line);
         }
